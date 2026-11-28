@@ -209,11 +209,36 @@
                 <i class="fa-solid fa-bolt"></i> Antrean Real-time
                 <span id="badge-waiting" class="badge-count hidden">0</span>
             </div>
+            <div class="tab-item" id="tab-btn-qris" onclick="switchTab('qris')">
+                <i class="fa-solid fa-qrcode"></i> Transaksi Paket &amp; QRIS
+                <span id="badge-qris-orders" class="badge-count hidden">0</span>
+            </div>
             <div class="tab-item" id="tab-btn-arsip" onclick="switchTab('arsip')">
                 <i class="fa-solid fa-history"></i> Riwayat Otomatis
             </div>
             <div class="tab-item" id="tab-btn-kelola" onclick="switchTab('kelola')">
                 <i class="fa-solid fa-sliders"></i> Kelola Semester 3
+            </div>
+        </div>
+
+        <!-- TAB: TRANSAKSI PAKET & QRIS CHECKOUT (REAL-TIME) -->
+        <div id="tab-qris" class="content-card hidden">
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px;">
+                <div>
+                    <h3 style="margin:0 0 4px 0; color:var(--primary);"><i class="fa-solid fa-qrcode"></i> Pantauan Transaksi Paket &amp; Upgrade QRIS</h3>
+                    <p style="margin:0; font-size:0.82rem; color:var(--text-gray);">Menampilkan status PENDING, LUNAS, DIBATALKAN, KEDALUWARSA, dan GAGAL secara real-time.</p>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="btn-filter" onclick="setQrisFilter('all')">Semua</button>
+                    <button type="button" class="btn-filter" onclick="setQrisFilter('pending')">Pending</button>
+                    <button type="button" class="btn-filter" onclick="setQrisFilter('paid')">Lunas</button>
+                    <button type="button" class="btn-filter" onclick="setQrisFilter('failed')">Batal / Gagal / Expired</button>
+                </div>
+            </div>
+            <div id="list-qris-orders" class="req-grid"></div>
+            <div id="empty-qris-orders" class="hidden" style="text-align:center; padding:50px 20px; color:#94a3b8;">
+                <i class="fa-solid fa-receipt" style="font-size:3rem; opacity:0.35; margin-bottom:12px;"></i>
+                <p>Belum ada transaksi paket atau QRIS pada filter ini.</p>
             </div>
         </div>
 
@@ -294,11 +319,118 @@
     <!-- JAVASCRIPT -->
     <script type="module">
     import { db, checkAuth } from "../js/firebase-config.js";
-    import { collection, query, where, onSnapshot, getDocs, updateDoc, doc, getDoc, addDoc, serverTimestamp, orderBy, setDoc, writeBatch } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { collection, query, where, onSnapshot, getDocs, updateDoc, doc, getDoc, addDoc, serverTimestamp, orderBy, setDoc, writeBatch, limit } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     let currentAdmin = null;
     let allArchiveData = []; // Menyimpan semua data arsip dari Firebase
     let allSem3Students = []; // Daftar siswa semester 3 untuk tab Kelola
+    let allCheckoutOrders = [];
+    let qrisStatusFilter = 'all';
+    const seenNotifStates = new Map();
+    let notifPrimed = false;
+
+    function showFinanceAlertToast(title, msg, tone = 'info') {
+        let box = document.getElementById('finance-toast-stack');
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'finance-toast-stack';
+            box.style.cssText = 'position:fixed; top:18px; right:18px; z-index:99999; display:flex; flex-direction:column; gap:8px; max-width:340px;';
+            document.body.appendChild(box);
+        }
+        const palette = tone === 'paid'
+            ? { bg: '#ecfdf5', bd: '#6ee7b7', fg: '#065f46' }
+            : tone === 'pending'
+                ? { bg: '#fffbeb', bd: '#fcd34d', fg: '#92400e' }
+                : { bg: '#fef2f2', bd: '#fca5a5', fg: '#991b1b' };
+        const el = document.createElement('div');
+        el.style.cssText = `background:${palette.bg}; color:${palette.fg}; border:1.5px solid ${palette.bd}; border-radius:12px; padding:10px 14px; box-shadow:0 10px 25px rgba(0,0,0,0.12); font-size:0.8rem; font-family:Poppins,sans-serif;`;
+        el.innerHTML = `<div style="font-weight:800; margin-bottom:2px;">${title}</div><div style="line-height:1.4;">${msg}</div>`;
+        box.appendChild(el);
+        setTimeout(() => { el.remove(); }, 6500);
+    }
+
+    window.setQrisFilter = (f) => {
+        qrisStatusFilter = f || 'all';
+        renderQrisOrders();
+    };
+
+    function renderQrisOrders() {
+        const container = document.getElementById('list-qris-orders');
+        const emptyEl = document.getElementById('empty-qris-orders');
+        const badge = document.getElementById('badge-qris-orders');
+        if (!container) return;
+
+        const pendingCount = allCheckoutOrders.filter(o => String(o.status || 'pending').toLowerCase() === 'pending').length;
+        if (badge) {
+            badge.innerText = pendingCount;
+            badge.classList.toggle('hidden', pendingCount === 0);
+        }
+
+        const filtered = allCheckoutOrders.filter(o => {
+            const st = String(o.status || 'pending').toLowerCase();
+            if (qrisStatusFilter === 'all') return true;
+            if (qrisStatusFilter === 'pending') return st === 'pending' || st === 'waiting';
+            if (qrisStatusFilter === 'paid') return st === 'paid' || st === 'lunas';
+            return st === 'cancelled' || st === 'failed' || st === 'expired';
+        });
+
+        container.innerHTML = '';
+        if (emptyEl) emptyEl.classList.toggle('hidden', filtered.length > 0);
+        filtered.forEach(o => {
+            const st = String(o.status || 'pending').toLowerCase();
+            const isPaid = st === 'paid' || st === 'lunas';
+            const isPending = st === 'pending' || st === 'waiting';
+            const pillStyle = isPaid
+                ? 'background:#dcfce7; color:#15803d;'
+                : isPending
+                    ? 'background:#fef3c7; color:#b45309;'
+                    : 'background:#fee2e2; color:#dc2626;';
+            const stLabel = isPaid ? 'LUNAS (PAID)' : (st === 'cancelled' ? 'DIBATALKAN' : (st === 'expired' ? 'KEDALUWARSA' : (st === 'failed' ? 'GAGAL' : 'PENDING')));
+            const dtMs = o.createdAtMs || (o.createdAt?.seconds ? o.createdAt.seconds * 1000 : Date.now());
+            const timeText = new Date(dtMs).toLocaleString('id-ID');
+            const safeOrderId = String(o.orderId || o.id || '').replace(/'/g, '');
+            container.innerHTML += `
+                <div class="req-card">
+                    <span class="req-tag" style="${pillStyle}">${stLabel}</span>
+                    <div class="req-name">${o.userName || 'Siswa Cendekia'}</div>
+                    <div class="req-info" style="flex-direction:column; gap:3px;">
+                        <span><i class="fa-solid fa-box"></i> ${o.packageName || 'Paket Belajar'}</span>
+                        <span><i class="fa-solid fa-envelope"></i> ${o.userEmail || '-'}</span>
+                        <span><i class="fa-solid fa-hashtag"></i> ${safeOrderId}</span>
+                        <span><i class="fa-regular fa-clock"></i> ${timeText}</span>
+                    </div>
+                    <div class="req-amount">Rp ${Number(o.amount || 0).toLocaleString('id-ID')}</div>
+                    ${o.cancelReason ? `<div style="font-size:0.74rem; color:#dc2626; margin-bottom:8px;">Alasan: ${o.cancelReason}</div>` : ''}
+                    ${isPending ? `
+                    <div class="btn-group">
+                        <button onclick="adminSetCheckoutStatus('${safeOrderId}', 'cancelled')" class="btn-act bg-red"><i class="fa-solid fa-xmark"></i> Tandai Batal</button>
+                        <button onclick="adminSetCheckoutStatus('${safeOrderId}', 'paid')" class="btn-act bg-green"><i class="fa-solid fa-check"></i> Tandai Lunas</button>
+                    </div>` : ''}
+                </div>
+            `;
+        });
+    }
+
+    window.adminSetCheckoutStatus = async (orderId, targetStatus) => {
+        if (!orderId) return;
+        showModal('loading', 'Memperbarui Status...', `Mengubah status transaksi ${orderId}...`);
+        try {
+            const payload = targetStatus === 'paid'
+                ? { status: 'paid', paidAt: serverTimestamp(), adminVerifiedBy: currentAdmin?.name || 'Admin' }
+                : { status: 'cancelled', cancelReason: `Dibatalkan oleh ${currentAdmin?.name || 'Admin'}`, updatedAt: serverTimestamp() };
+            await setDoc(doc(db, 'checkout_orders', orderId), payload, { merge: true });
+            await setDoc(doc(db, 'payment_notifications', orderId), {
+                orderId,
+                status: targetStatus,
+                updatedAt: serverTimestamp(),
+                createdAtMs: Date.now()
+            }, { merge: true });
+            closeModal();
+            showModal('success', 'Status Diperbarui', `Transaksi ${orderId} sekarang berstatus ${targetStatus.toUpperCase()}.`);
+        } catch (err) {
+            showModal('error', 'Gagal', err.message);
+        }
+    };
 
     // FIX: dua sumber antrean digabung -- normal (ujian sem 1-2) dan sem3 (independen)
     let waitingNormal = new Map();
@@ -348,6 +480,31 @@
                 allArchiveData.push(doc);
             });
             renderArchive();
+        });
+
+        onSnapshot(query(collection(db, 'checkout_orders'), limit(80)), (snap) => {
+            allCheckoutOrders = [];
+            snap.forEach(d => allCheckoutOrders.push({ id: d.id, ...d.data() }));
+            allCheckoutOrders.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+            renderQrisOrders();
+        });
+
+        onSnapshot(query(collection(db, 'payment_notifications'), limit(50)), (snap) => {
+            snap.forEach(d => {
+                const n = d.data() || {};
+                const prev = seenNotifStates.get(d.id);
+                if (notifPrimed && prev !== n.status) {
+                    const st = String(n.status || 'pending').toUpperCase();
+                    const rp = n.amount ? `Rp ${Number(n.amount).toLocaleString('id-ID')}` : '';
+                    showFinanceAlertToast(
+                        `Notifikasi Pembayaran: ${st}`,
+                        `<b>${n.userName || 'Siswa'}</b> &bull; ${n.packageName || ''} ${rp} (${n.orderId || d.id})`,
+                        n.status
+                    );
+                }
+                seenNotifStates.set(d.id, n.status);
+            });
+            notifPrimed = true;
         });
 
         loadCycleStatus();
@@ -881,12 +1038,15 @@
 
     window.switchTab = (tab) => {
         document.getElementById('tab-verif').classList.toggle('hidden', tab !== 'verif');
+        document.getElementById('tab-qris').classList.toggle('hidden', tab !== 'qris');
         document.getElementById('tab-arsip').classList.toggle('hidden', tab !== 'arsip');
         document.getElementById('tab-kelola').classList.toggle('hidden', tab !== 'kelola');
         document.getElementById('tab-btn-verif').classList.toggle('active', tab === 'verif');
+        document.getElementById('tab-btn-qris').classList.toggle('active', tab === 'qris');
         document.getElementById('tab-btn-arsip').classList.toggle('active', tab === 'arsip');
         document.getElementById('tab-btn-kelola').classList.toggle('active', tab === 'kelola');
         if (tab === 'kelola') renderKelolaList();
+        if (tab === 'qris') renderQrisOrders();
     }
 
     // --- FUNGSI MODAL ---

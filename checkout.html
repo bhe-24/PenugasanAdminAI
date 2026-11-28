@@ -696,13 +696,13 @@
                         <strong>Paket 5K</strong>
                         <span>Rp 5.000/bln</span>
                     </div>
-                    <div class="pkg-select-btn" id="btn-10k" onclick="selectPackage('10k', 'Aksara Madya', 10000, true)">
+                    <div class="pkg-select-btn" id="btn-10k" style="border-color:#fca5a5; background:#fef2f2; color:#991b1b;" onclick="selectPackage('10k', 'Aksara Madya', 10000, true)">
                         <strong>Paket 10K</strong>
-                        <span>Rp 10.000/bln</span>
+                        <span style="color:#dc2626; font-weight:800;">Belum Tersedia 🔴</span>
                     </div>
-                    <div class="pkg-select-btn" id="btn-15k" onclick="selectPackage('15k', 'Bimbingan Reguler & Terbit', 15000, true)">
-                        <strong>Paket 15K</strong>
-                        <span>Rp 15.000/bln</span>
+                    <div class="pkg-select-btn" id="btn-15k" style="border-color:#fca5a5; background:#fef2f2; color:#991b1b;" onclick="selectPackage('15k', 'Bimbingan Reguler & Terbit', 15000, true)">
+                        <strong>Paket 15K (Pro)</strong>
+                        <span style="color:#dc2626; font-weight:800;">Belum Tersedia 🔴</span>
                     </div>
                 </div>
             </div>
@@ -1117,6 +1117,23 @@
         }
 
         function selectPackage(id, name, price, shouldSave = false) {
+            if (id === '10k' || id === '15k' || id === 'pro') {
+                const blockedTitle = id === '10k' ? 'Member 10K (Aksara Madya)' : 'Member Pro (Paket 15K)';
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        icon: 'error',
+                        title: blockedTitle + ' Belum Dapat Diakses',
+                        html: '<div style="font-size:0.86rem; color:#475569; line-height:1.55;"><span style="display:inline-block; background:#dc2626; color:#fff; font-size:0.7rem; font-weight:800; padding:3px 10px; border-radius:999px; margin-bottom:8px;">TANDA MERAH • PAKET TERKUNCI</span><br>Paket <b>Member 10K hingga Member Pro</b> belum tersedia saat ini. Saat ini Anda dapat memilih <b>Member Free</b> atau <b>Member 5K</b>.</div>',
+                        confirmButtonColor: '#0284c7',
+                        confirmButtonText: 'Pilih Paket 5K / Free'
+                    });
+                } else {
+                    alert(blockedTitle + ' belum dapat diakses saat ini. Silakan pilih Member Free atau Member 5K.');
+                }
+                id = 'free';
+                name = 'Akses Pustaka (Mandiri)';
+                price = 0;
+            }
             currentPackage = { id, name, price };
             
             document.querySelectorAll('.pkg-select-btn').forEach(btn => btn.classList.remove('active'));
@@ -2237,9 +2254,42 @@
 
                 // Buka kunci status transaksi
                 unlockTransactionBox('Pembayaran LUNAS Terverifikasi');
+                try {
+                    if (window.CendekiaNotifikasi && typeof window.CendekiaNotifikasi.notifPembayaran === 'function') {
+                        window.CendekiaNotifikasi.notifPembayaran({
+                            status: 'paid',
+                            packageName: pkgName,
+                            amount: amountParam,
+                            invoiceNo: invoiceParam
+                        });
+                    }
+                } catch (e) {}
 
                 // Tampilkan Popup Sukses
                 showSuccessModal(registeredUser);
+            } else if (statusParam === 'cancelled' || statusParam === 'expired' || statusParam === 'failed') {
+                const statusInv = urlParams.get('invoice') || '-';
+                const statusAmt = parseInt(urlParams.get('amount') || '0', 10) || 0;
+                const pkgLabel = urlParams.get('paket') === '5k' ? 'Literasi Pemula (5K)' : 'Paket Belajar';
+                const labelMap = {
+                    cancelled: { title: 'Pembayaran Dibatalkan', badge: 'DIBATALKAN', msg: `Tagihan ${statusInv} telah dibatalkan oleh pengguna.` },
+                    expired: { title: 'Tagihan Kedaluwarsa', badge: 'KEDALUWARSA', msg: `Batas waktu pembayaran QRIS untuk tagihan ${statusInv} telah habis.` },
+                    failed: { title: 'Pembayaran Gagal', badge: 'GAGAL', msg: `Transaksi ${statusInv} gagal diproses oleh sistem pembayaran.` }
+                };
+                const info = labelMap[statusParam];
+                localStorage.setItem('checkout_payment_status', statusParam);
+                const statusSub = document.querySelector('.status-sub');
+                if (statusSub) statusSub.innerHTML = `<span style="color:#dc2626; font-weight:700;">${info.title} (${info.badge}) — ${statusInv}</span>`;
+                if (typeof Swal !== 'undefined') {
+                    Swal.fire({
+                        icon: 'warning',
+                        title: info.title,
+                        text: info.msg + ' Silakan kirim ulang formulir jika ingin membuat tagihan baru.',
+                        confirmButtonColor: '#dc2626'
+                    });
+                }
+                restoreCheckoutDraft();
+                updateSubmitButtonState();
             } else {
                 // Pulihkan draf formulir yang belum selesai jika ada
                 restoreCheckoutDraft();

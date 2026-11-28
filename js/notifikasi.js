@@ -334,6 +334,27 @@ if (window.__cendekia_notifikasi_loaded__) {
                     color: '#ede9fe',
                     label: 'Mode Bermain'
                 };
+            } else if (jenis === 'payment_success' || jenis === 'lunas') {
+                return {
+                    icon: ICONS.trophy,
+                    bg: 'linear-gradient(135deg, #059669 0%, #047857 100%)',
+                    color: '#d1fae5',
+                    label: 'Pembayaran Lunas'
+                };
+            } else if (jenis === 'payment_pending') {
+                return {
+                    icon: ICONS.bellWhite,
+                    bg: 'linear-gradient(135deg, #d97706 0%, #b45309 100%)',
+                    color: '#fef3c7',
+                    label: 'Menunggu Bayar'
+                };
+            } else if (jenis === 'payment_failed' || jenis === 'payment_cancelled' || jenis === 'payment_expired') {
+                return {
+                    icon: ICONS.bellWhite,
+                    bg: 'linear-gradient(135deg, #dc2626 0%, #991b1b 100%)',
+                    color: '#fee2e2',
+                    label: 'Status Tagihan'
+                };
             } else if (jenis === 'ultah') {
                 return {
                     icon: ICONS.cake,
@@ -1458,6 +1479,104 @@ if (window.__cendekia_notifikasi_loaded__) {
             init();
         }
 
+        function notifPembayaran({ status = 'pending', packageName = 'Member 5K', amount = 0, invoiceNo = '', message = '', urlTujuan = '' } = {}) {
+            const norm = String(status || 'pending').toLowerCase();
+            const rp = amount ? `Rp ${Number(amount).toLocaleString('id-ID')}` : '';
+            const invTag = invoiceNo ? ` (${invoiceNo})` : '';
+            let judul = '⏳ Tagihan Pembayaran Dibuat';
+            let pesan = message || `Tagihan ${packageName} ${rp}${invTag} menunggu pembayaran QRIS.`;
+            let jenis = 'payment_pending';
+
+            if (norm === 'paid' || norm === 'lunas' || norm === 'success') {
+                judul = '✅ Pembayaran Berhasil & Lunas!';
+                pesan = message || `Pembayaran ${packageName} ${rp}${invTag} berhasil diverifikasi! Paket Anda sudah aktif.`;
+                jenis = 'payment_success';
+            } else if (norm === 'cancelled' || norm === 'dibatalkan' || norm === 'canceled') {
+                judul = '🛑 Pembayaran Dibatalkan';
+                pesan = message || `Transaksi ${packageName} ${rp}${invTag} telah dibatalkan oleh pengguna.`;
+                jenis = 'payment_cancelled';
+            } else if (norm === 'expired' || norm === 'kedaluwarsa') {
+                judul = '⌛ Tagihan Pembayaran Kedaluwarsa';
+                pesan = message || `Batas waktu pembayaran ${packageName} ${rp}${invTag} telah berakhir. Silakan buat tagihan baru jika masih ingin melanjutkan.`;
+                jenis = 'payment_expired';
+            } else if (norm === 'failed' || norm === 'gagal' || norm === 'rejected') {
+                judul = '❌ Pembayaran Gagal / Ditolak';
+                pesan = message || `Pembayaran ${packageName} ${rp}${invTag} gagal diproses atau ditolak oleh sistem pembayaran.`;
+                jenis = 'payment_failed';
+            }
+
+            const defaultUrl = (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/mem-5k'))
+                ? '/mem-5k/profil.html'
+                : (typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/mem-free'))
+                    ? '/mem-free/profil.html'
+                    : '/paket.html';
+
+            return kirimNotifikasi({
+                judul,
+                pesan,
+                urlTujuan: urlTujuan || defaultUrl,
+                jenis,
+                icon: 'payment'
+            });
+        }
+
+        function showLockedTierWarning(tierLabel = 'Member 10K – Member Pro', options = {}) {
+            if (typeof document === 'undefined') return;
+            const existing = document.getElementById('cendekia-locked-tier-modal');
+            if (existing) existing.remove();
+
+            const blocking = options.blocking === true;
+            const modal = document.createElement('div');
+            modal.id = 'cendekia-locked-tier-modal';
+            modal.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.78); backdrop-filter:blur(5px); z-index:999999; display:flex; align-items:center; justify-content:center; padding:18px; font-family:Inter,Poppins,sans-serif;';
+            modal.innerHTML = `
+                <div style="background:#ffffff; width:100%; max-width:420px; border-radius:20px; padding:26px 22px; border:2px solid #fca5a5; box-shadow:0 24px 54px rgba(127,29,29,0.28); text-align:center;">
+                    <div style="width:60px; height:60px; border-radius:50%; background:#fee2e2; color:#dc2626; display:flex; align-items:center; justify-content:center; margin:0 auto 12px; border:2px solid #fecaca; font-size:1.5rem; font-weight:800;">
+                        !
+                    </div>
+                    <span style="display:inline-block; background:#dc2626; color:#ffffff; font-size:0.68rem; font-weight:800; letter-spacing:0.6px; text-transform:uppercase; padding:4px 12px; border-radius:999px; margin-bottom:10px;">
+                        Tanda Merah • Belum Tersedia
+                    </span>
+                    <h3 style="margin:0 0 8px; font-size:1.08rem; font-weight:800; color:#991b1b;">
+                        Akses ${escapeHtml(tierLabel)} Terkunci
+                    </h3>
+                    <p style="margin:0 0 18px; font-size:0.82rem; color:#475569; line-height:1.55;">
+                        Paket <b>Member 10K hingga Member Pro</b> saat ini <b>belum dapat diakses</b> dan masih dalam tahap persiapan kurator.<br>Saat ini hanya tersedia portal <b>Member Free</b> dan <b>Member 5K</b>.
+                    </p>
+                    <div style="display:flex; flex-direction:column; gap:9px;">
+                        <a href="/mem-5k/" style="display:block; background:#0284c7; color:#ffffff; text-decoration:none; padding:11px 14px; border-radius:999px; font-size:0.8rem; font-weight:700;">
+                            Buka Portal Member 5K &rarr;
+                        </a>
+                        <a href="/mem-free/" style="display:block; background:#f1f5f9; color:#0f172a; text-decoration:none; padding:10px 14px; border-radius:999px; font-size:0.78rem; font-weight:700; border:1px solid #cbd5e1;">
+                            Masuk ke Member Free
+                        </a>
+                        ${blocking ? '<a href="/home/" style="display:block; color:#64748b; text-decoration:none; font-size:0.75rem; font-weight:700; padding:6px;">Kembali ke Halaman Utama</a>' : '<button type="button" id="btnCloseLockedTierModal" style="background:transparent; border:none; color:#64748b; font-size:0.76rem; font-weight:700; padding:6px; cursor:pointer;">Tutup Peringatan</button>'}
+                    </div>
+                </div>
+            `;
+            (document.body || document.documentElement).appendChild(modal);
+            if (!blocking) {
+                modal.addEventListener('click', (ev) => {
+                    if (ev.target === modal || ev.target.id === 'btnCloseLockedTierModal') modal.remove();
+                });
+            }
+        }
+
+        function enforceLockedMemberPortalGuard() {
+            if (typeof window === 'undefined' || !window.location) return false;
+            const path = window.location.pathname || '';
+            if (/^\/(mem-10k|mem-pro)(\/|$)/i.test(path)) {
+                const label = path.toLowerCase().includes('mem-pro') ? 'Member Pro (15K)' : 'Member 10K';
+                const mountGuard = () => showLockedTierWarning(label, { blocking: true });
+                if (document.body) mountGuard();
+                else document.addEventListener('DOMContentLoaded', mountGuard);
+                return true;
+            }
+            return false;
+        }
+
+        enforceLockedMemberPortalGuard();
+
         // ======================================================================
         // 13. EKSPOR PUBLIK API (window.CendekiaNotifikasi)
         // ======================================================================
@@ -1470,6 +1589,8 @@ if (window.__cendekia_notifikasi_loaded__) {
             notifSkorBermain: notifSkorBermain,
             notifUltah: cekNotifikasiUlangTahun,
             notifPemerolehan: notifPemerolehan,
+            notifPembayaran: notifPembayaran,
+            showLockedTierWarning: showLockedTierWarning,
             syncUser: syncUserDataToServiceWorker,
             openItem,
             toggleDrawer,

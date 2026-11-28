@@ -112,11 +112,37 @@
                     </div>
                 </div>
 
+                <!-- INFO STRUKTUR KATA & TRIGGER -->
+                <div id="wordStructureInfo" style="text-align:center; font-size:0.72rem; font-weight:700; color:#475569; margin-top:8px;"></div>
+
                 <!-- KOTAK HURUF KATA -->
                 <div class="word-box-container" id="wordCells"></div>
 
+                <!-- TOMBOL MODE BANTU & MUNCULKAN JAWABAN -->
+                <div style="display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin:8px 0 12px;">
+                    <button type="button" id="btnHintLetter" onclick="useLetterHint()" style="background:#fffbeb; color:#b45309; border:1.5px solid #fde68a; border-radius:999px; padding:7px 14px; font-size:0.74rem; font-weight:800; cursor:pointer; display:inline-flex; align-items:center; gap:5px;">
+                        <i data-lucide="lightbulb" style="width:14px; height:14px;"></i> Mode Bantu (<span id="hintLeftBadge">3</span>)
+                    </button>
+                    <button type="button" id="btnRevealAnswer" onclick="revealCurrentAnswer()" style="background:#fef2f2; color:#dc2626; border:1.5px solid #fecaca; border-radius:999px; padding:7px 14px; font-size:0.74rem; font-weight:800; cursor:pointer; display:inline-flex; align-items:center; gap:5px;">
+                        <i data-lucide="eye" style="width:14px; height:14px;"></i> Munculkan Jawaban
+                    </button>
+                </div>
+                <div id="hintTriggerBox" style="display:none; background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:8px 12px; border-radius:10px; font-size:0.74rem; margin-bottom:10px; text-align:center; line-height:1.45;"></div>
+
                 <!-- ON SCREEN KEYBOARD -->
                 <div class="keyboard-grid" id="keyboardArea"></div>
+
+                <!-- KETIK LANGSUNG JAWABAN UTUH (DENGAN CEK EJAAN) -->
+                <div id="directGuessWrap" style="margin-top:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:10px;">
+                    <div style="font-size:0.7rem; font-weight:700; color:var(--text-muted); margin-bottom:6px;">
+                        Atau ketik jawaban langsung (mendukung istilah lebih dari satu kata, misal <i>IN MEDIAS RES</i>):
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <input type="text" id="directGuessInput" placeholder="Ketik jawaban lengkap di sini..." style="flex:1; padding:8px 11px; border-radius:8px; border:1.5px solid #cbd5e1; font-size:0.8rem; font-weight:700; text-transform:uppercase;" onkeydown="if(event.key==='Enter'){event.preventDefault();submitDirectGuess();}">
+                        <button type="button" id="btnDirectGuess" onclick="submitDirectGuess()" style="background:var(--primary); color:white; border:none; border-radius:8px; padding:8px 14px; font-size:0.76rem; font-weight:800; cursor:pointer;">Cek</button>
+                    </div>
+                    <div id="directGuessNotice" style="display:none; margin-top:6px; font-size:0.73rem; line-height:1.4;"></div>
+                </div>
 
                 <div id="gameFeedback" style="margin-top:14px; display:none; padding:12px; border-radius:var(--radius-sm); font-size:0.76rem; line-height:1.4;"></div>
             </div>
@@ -142,6 +168,38 @@
         let currentMode = 'santai';
         let qStartTime = Date.now();
         let encouragementTimer = null;
+        let hintsUsed = 0;
+        const maxHints = 3;
+
+        function sanitizeWordTerm(w) {
+            return String(w || '')
+                .replace(/\bin\s+medias?\s+stres\b/gi, 'IN MEDIAS RES')
+                .toUpperCase()
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function normalizePhrase(s) {
+            return String(s || '')
+                .replace(/\bin\s+medias?\s+stres\b/gi, 'IN MEDIAS RES')
+                .toUpperCase()
+                .replace(/[^A-Z0-9\s]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function editDistance(a, b) {
+            const dp = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
+            for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+            for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+            for (let i = 1; i <= a.length; i++) {
+                for (let j = 1; j <= b.length; j++) {
+                    const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+                    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+                }
+            }
+            return dp[a.length][b.length];
+        }
 
         async function initGameEngine() {
             const loadingState = document.getElementById('gameLoadingState');
@@ -201,13 +259,24 @@
                     emptyState.style.display = 'none';
                     gameContainer.style.display = 'block';
 
-                    words = (gameWords || []).map(w => ({
-                        id: w.id,
-                        word: (w.word || '').toUpperCase().trim(),
-                        clue: w.clue || '',
-                        kutipanMateri: w.kutipanMateri || w.citation || '',
-                        difficulty: w.difficulty || 'santai'
-                    }));
+                    words = (gameWords || []).map(w => {
+                        const cleanWord = sanitizeWordTerm(w.word || '');
+                        const variants = Array.isArray(w.acceptedVariants)
+                            ? w.acceptedVariants.map(sanitizeWordTerm)
+                            : [cleanWord];
+                        if (cleanWord === 'IN MEDIAS RES' && !variants.includes('IN MEDIA RES')) {
+                            variants.push('IN MEDIA RES');
+                        }
+                        return {
+                            id: w.id,
+                            word: cleanWord,
+                            acceptedVariants: Array.from(new Set([cleanWord, ...variants].filter(Boolean))),
+                            clue: String(w.clue || '').replace(/\bin\s+medias?\s+stres\b/gi, 'in medias res'),
+                            hintTrigger: w.hintTrigger || '',
+                            kutipanMateri: w.kutipanMateri || w.citation || '',
+                            difficulty: w.difficulty || 'santai'
+                        };
+                    });
 
                     // Cek pemulihan pengerjaan sebelumnya (Resume Draft)
                     const draft = (meta && meta.draftData) || CendekiaApp.getGameDraft('tebak_kata', currentMode);
@@ -232,7 +301,7 @@
                         });
                     }
 
-                    document.getElementById('tebakSubMeta').textContent = `10 Kata Literasi • Reset Jam 00:00 WIB`;
+                    document.getElementById('tebakSubMeta').textContent = `${words.length} Kata Literasi • Reset Jam 00:00 WIB`;
                     initGame();
                 }
             });
@@ -245,10 +314,35 @@
                 return;
             }
 
+            isWordResolved = false;
+            hintsUsed = 0;
             const target = words[currentWordIdx];
             document.getElementById('wordIdx').textContent = currentWordIdx + 1;
             document.getElementById('wordTotal').textContent = words.length;
             document.getElementById('clueText').textContent = `"${target.clue}"`;
+
+            const wordParts = target.word.split(' ').filter(Boolean);
+            const letterLen = target.word.replace(/[^A-Z0-9]/g, '').length;
+            const structEl = document.getElementById('wordStructureInfo');
+            if (structEl) {
+                structEl.textContent = `${wordParts.length} Kata • ${letterLen} Huruf${target.word.includes('-') ? ' (dengan tanda hubung -)' : ''}`;
+            }
+
+            const hintBadge = document.getElementById('hintLeftBadge');
+            const btnHint = document.getElementById('btnHintLetter');
+            const btnReveal = document.getElementById('btnRevealAnswer');
+            const hintBox = document.getElementById('hintTriggerBox');
+            const directInp = document.getElementById('directGuessInput');
+            const directBtn = document.getElementById('btnDirectGuess');
+            const directNotice = document.getElementById('directGuessNotice');
+
+            if (hintBadge) hintBadge.textContent = maxHints;
+            if (btnHint) btnHint.disabled = false;
+            if (btnReveal) btnReveal.disabled = false;
+            if (hintBox) { hintBox.style.display = 'none'; hintBox.innerHTML = ''; }
+            if (directInp) { directInp.value = ''; directInp.disabled = false; }
+            if (directBtn) directBtn.disabled = false;
+            if (directNotice) { directNotice.style.display = 'none'; directNotice.innerHTML = ''; }
 
             const citeBox = document.getElementById('citationBox');
             const citeText = document.getElementById('citationText');
@@ -270,7 +364,7 @@
             qStartTime = Date.now();
             if (encouragementTimer) clearTimeout(encouragementTimer);
             encouragementTimer = setTimeout(() => {
-                CendekiaApp.showEncouragementToast('Semangat, sebentar lagi pasti ketemu! ✨');
+                CendekiaApp.showEncouragementToast('Semangat, gunakan Mode Bantu jika butuh pancingan huruf! ✨');
             }, 16000);
 
             renderWord();
@@ -285,9 +379,21 @@
             let complete = true;
 
             for (let char of target) {
+                if (char === ' ') {
+                    const spacer = document.createElement('div');
+                    spacer.style.cssText = 'width:16px; display:flex; align-items:center; justify-content:center; color:#94a3b8; font-weight:800;';
+                    spacer.textContent = '•';
+                    container.appendChild(spacer);
+                    continue;
+                }
                 const cell = document.createElement('div');
                 cell.className = 'word-cell';
-                if (guessedLetters.includes(char)) {
+                if (!/^[A-Z0-9]$/.test(char)) {
+                    cell.textContent = char;
+                    cell.classList.add('filled');
+                    cell.style.background = '#f1f5f9';
+                    cell.style.color = '#475569';
+                } else if (guessedLetters.includes(char)) {
                     cell.textContent = char;
                     cell.classList.add('filled');
                 } else {
@@ -299,6 +405,170 @@
 
             if (complete) {
                 handleWin();
+            }
+        }
+
+        function useLetterHint() {
+            if (isWordResolved) return;
+            if (hintsUsed >= maxHints) {
+                CendekiaApp.showEncouragementToast('Kesempatan Mode Bantu habis untuk kata ini. Coba tebak atau Munculkan Jawaban.');
+                return;
+            }
+            const cur = words[currentWordIdx];
+            const unguessed = Array.from(new Set(cur.word.replace(/[^A-Z0-9]/g, '').split('')))
+                .filter(ch => !guessedLetters.includes(ch));
+            if (unguessed.length === 0) return;
+
+            const pick = unguessed[Math.floor(Math.random() * unguessed.length)];
+            hintsUsed++;
+            const left = Math.max(0, maxHints - hintsUsed);
+            const hintBadge = document.getElementById('hintLeftBadge');
+            const btnHint = document.getElementById('btnHintLetter');
+            if (hintBadge) hintBadge.textContent = left;
+            if (btnHint && left === 0) btnHint.disabled = true;
+
+            const hintBox = document.getElementById('hintTriggerBox');
+            if (hintBox) {
+                const triggerNote = cur.hintTrigger || `Diawali huruf "${cur.word.charAt(0)}"`;
+                hintBox.style.display = 'block';
+                hintBox.innerHTML = `<strong>Pemicu Mode Bantu:</strong> Huruf <b>${pick}</b> dibuka! (${triggerNote})`;
+            }
+
+            const keyBtns = Array.from(document.querySelectorAll('.key-btn'));
+            const matchingBtn = keyBtns.find(b => b.textContent.trim() === pick);
+            if (matchingBtn) {
+                matchingBtn.disabled = true;
+                matchingBtn.style.background = '#fef3c7';
+                matchingBtn.style.borderColor = '#d97706';
+                matchingBtn.style.color = '#92400e';
+            }
+
+            guessedLetters.push(pick);
+            renderWord();
+        }
+
+        function revealCurrentAnswer() {
+            if (isWordResolved) return;
+            isWordResolved = true;
+            disableAllKeys();
+            if (encouragementTimer) clearTimeout(encouragementTimer);
+
+            const cur = words[currentWordIdx];
+            const container = document.getElementById('wordCells');
+            if (container) {
+                container.innerHTML = '';
+                for (let char of cur.word) {
+                    if (char === ' ') {
+                        const sp = document.createElement('div');
+                        sp.style.cssText = 'width:16px;';
+                        container.appendChild(sp);
+                        continue;
+                    }
+                    const cell = document.createElement('div');
+                    cell.className = 'word-cell filled';
+                    cell.style.background = '#e0f2fe';
+                    cell.style.borderColor = '#0284c7';
+                    cell.style.color = '#0369a1';
+                    cell.textContent = char;
+                    container.appendChild(cell);
+                }
+            }
+
+            playedRecords.push({
+                q: `Tebak Kata: ${cur.clue}`,
+                isCorrect: false,
+                selectedText: '(Menggunakan Munculkan Jawaban)',
+                correctText: cur.word,
+                clue: cur.clue,
+                kutipanMateri: cur.kutipanMateri,
+                exp: `Makna kata: "${cur.clue}". Jawaban baku adalah ${cur.word}. ${cur.kutipanMateri ? `[${cur.kutipanMateri}]` : ''}`
+            });
+
+            CendekiaApp.saveGameDraft('tebak_kata', {
+                questions: words,
+                currentIndex: currentWordIdx + 1,
+                score: score,
+                playedRecords: playedRecords,
+                mode: currentMode
+            });
+
+            const fb = document.getElementById('gameFeedback');
+            fb.style.display = 'block';
+            fb.style.background = '#eff6ff';
+            fb.style.color = '#1e3a8a';
+            fb.style.border = '1.5px solid #93c5fd';
+            fb.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                    <strong style="font-size:0.86rem; color:#0369a1;"><i data-lucide="eye" style="width:16px; height:16px; display:inline-block; vertical-align:middle;"></i> Jawaban Dimunculkan</strong>
+                    <span style="font-size:0.7rem; background:#dbeafe; color:#1d4ed8; padding:2px 8px; border-radius:50px; font-weight:700;">Penjelasan KBBI &amp; Sastra</span>
+                </div>
+                <div style="font-size:0.84rem; margin-bottom:6px; color:#1e293b;">
+                    Jawaban yang benar: <b style="color:#0369a1; font-size:1.02rem; letter-spacing:1px;">${cur.word}</b>
+                </div>
+                ${cur.kutipanMateri ? `
+                    <div style="background:#ffffff; border:1px solid #bfdbfe; border-radius:6px; padding:8px 10px; margin-bottom:8px; font-size:0.72rem; color:#475569; line-height:1.45;">
+                        <strong style="color:#0369a1;"><i data-lucide="book-open" style="width:12px; height:12px; display:inline-block; vertical-align:middle;"></i> Alasan &amp; Rujukan Materi:</strong> ${cur.kutipanMateri}
+                    </div>
+                ` : ''}
+                <div style="font-size:0.75rem; color:#475569; margin-bottom:10px;">
+                    <b>Mengapa jawaban ini benar:</b> Petunjuk <i>"${cur.clue}"</i> merujuk langsung pada istilah <b>${cur.word}</b> (terdiri dari ${cur.word.replace(/[^A-Z0-9]/g, '').length} huruf).
+                </div>
+                <button type="button" class="btn-primary-challenge" style="padding:8px 16px; font-size:0.78rem;" onclick="nextWord()">Lanjut ke Kata Berikutnya &rarr;</button>
+            `;
+            if (window.lucide) lucide.createIcons();
+        }
+
+        function submitDirectGuess() {
+            if (isWordResolved) return;
+            const inp = document.getElementById('directGuessInput');
+            const notice = document.getElementById('directGuessNotice');
+            const rawVal = (inp?.value || '').trim();
+            if (!rawVal) return;
+
+            const cur = words[currentWordIdx];
+            const rawUpper = rawVal.toUpperCase().replace(/[^A-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+            const targetNorm = normalizePhrase(cur.word);
+            const variants = (cur.acceptedVariants || [cur.word]).map(v => v.toUpperCase().replace(/[^A-Z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim());
+
+            // Koreksi khusus ejaan yang sering salah tulis seperti "IN MEDIA STRES"
+            if (/\bIN\s+MEDIAS?\s+STRES\b/i.test(rawVal) && targetNorm === 'IN MEDIAS RES') {
+                if (notice) {
+                    notice.style.display = 'block';
+                    notice.style.color = '#b45309';
+                    notice.innerHTML = '⚠️ Penulisan <b>"IN MEDIA STRES"</b> kurang tepat! Istilah sastra Latin yang benar adalah <b>IN MEDIAS RES</b>. Ketik <b>IN MEDIAS RES</b> untuk mengunci jawaban.';
+                }
+                return;
+            }
+
+            if (rawUpper === targetNorm || variants.includes(rawUpper)) {
+                cur.word.replace(/[^A-Z0-9]/g, '').split('').forEach(ch => {
+                    if (!guessedLetters.includes(ch)) guessedLetters.push(ch);
+                });
+                if (notice) notice.style.display = 'none';
+                renderWord();
+                return;
+            }
+
+            // Toleransi deteksi typo dekat (Levenshtein <= 2 untuk kata panjang >= 7) tanpa membingungkan pemain
+            const dist = editDistance(rawUpper.replace(/\s+/g, ''), targetNorm.replace(/\s+/g, ''));
+            if (targetNorm.replace(/\s+/g, '').length >= 7 && dist > 0 && dist <= 2) {
+                if (notice) {
+                    notice.style.display = 'block';
+                    notice.style.color = '#b45309';
+                    notice.innerHTML = `💡 Hampir benar! Cek kembali ejaan kata <b>"${rawUpper}"</b> — sepertinya ada kekeliruan 1–2 huruf. Bandingkan dengan petunjuk jumlah huruf (${targetNorm.replace(/\s+/g, '').length} huruf).`;
+                }
+                return;
+            }
+
+            wrongTries++;
+            document.getElementById('triesLeft').textContent = Math.max(0, maxWrong - wrongTries);
+            if (notice) {
+                notice.style.display = 'block';
+                notice.style.color = '#dc2626';
+                notice.innerHTML = `❌ <b>"${rawUpper}"</b> belum tepat. Jawaban yang dicari merujuk pada <i>"${cur.clue}"</i> dan berjumlah ${cur.word.replace(/[^A-Z0-9]/g, '').length} huruf.`;
+            }
+            if (wrongTries >= maxWrong) {
+                handleLoss();
             }
         }
 
@@ -427,6 +697,12 @@
             if (container) {
                 container.innerHTML = '';
                 for (let char of cur.word) {
+                    if (char === ' ') {
+                        const sp = document.createElement('div');
+                        sp.style.cssText = 'width:16px;';
+                        container.appendChild(sp);
+                        continue;
+                    }
                     const cell = document.createElement('div');
                     cell.className = 'word-cell filled';
                     cell.style.background = '#fee2e2';
@@ -475,6 +751,14 @@
 
         function disableAllKeys() {
             document.querySelectorAll('.key-btn').forEach(b => b.disabled = true);
+            const btnH = document.getElementById('btnHintLetter');
+            const btnR = document.getElementById('btnRevealAnswer');
+            const inpD = document.getElementById('directGuessInput');
+            const btnD = document.getElementById('btnDirectGuess');
+            if (btnH) btnH.disabled = true;
+            if (btnR) btnR.disabled = true;
+            if (inpD) inpD.disabled = true;
+            if (btnD) btnD.disabled = true;
         }
 
         async function nextWord() {

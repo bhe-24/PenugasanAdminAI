@@ -643,28 +643,30 @@ Format output WAJIB JSON MURNI tanpa penjelasan dan tanpa pembungkus \`\`\`json:
                     return res.status(400).json({ error: 'Bahan ajar materi terlalu singkat untuk dijadikan referensi soal.' });
                 }
 
-                // Sabuk pengaman token (maksimal 4.500 karakter referensi padat terstruktur)
-                const safeMateri = combinedText.length > 4500 ? combinedText.substring(0, 4500) + '... [Bagian Sistematika Terpilih]' : combinedText;
+                // Sabuk pengaman token (maksimal 5.500 karakter referensi padat terstruktur)
+                const safeMateri = combinedText.length > 5500 ? combinedText.substring(0, 5500) + '... [Bagian Sistematika Terpilih]' : combinedText;
+
+                const sanitizeKnownLiteraryTypos = (txt) => {
+                    if (!txt || typeof txt !== 'string') return txt;
+                    return txt
+                        .replace(/\bin\s+media\s+stres\b/gi, (m) => m === m.toUpperCase() ? 'IN MEDIAS RES' : 'in medias res')
+                        .replace(/\bin\s+medias\s+stres\b/gi, (m) => m === m.toUpperCase() ? 'IN MEDIAS RES' : 'in medias res');
+                };
 
                 const systemPrompt = `Anda adalah Kurator Edukasi Ahli, Penguji Literasi Nasional, & Perancang Bank Soal Adaptif di Cendekia Aksara.
-Tugas Anda: Menganalisis materi bahan ajar "${materialTitle}" dan menyusun 1 paket lengkap soal latihan harian dan permainan literasi untuk siswa Member Free (Berlaku Tanggal: ${todayKey}).
+Tugas Anda: Menganalisis materi bahan ajar "${materialTitle}" dan menyusun 1 paket lengkap soal latihan harian dan permainan literasi untuk siswa Member Free & Member 5K (Berlaku Tanggal: ${todayKey}).
 
 ATURAN MATERI SOAL (SANGAT KETAT & WAJIB DIPATUHI):
 1. DILARANG KERAS membuat soal tentang profil pembuat, biografi pendiri/penulis, identitas pengembang, sejarah organisasi/yayasan, nama pengajar, atau nama aplikasi!
-2. DILARANG SELALU MENGULANG JAWABAN ATAU TOPIK MONOTON ("sastra", "tema", "alur")!
-   - Soal HARUS bervariasi luas dan kaya wawasan sesuai isi bahan ajar yang diberikan:
-   - Kaidah Ejaan EYD V: huruf kapital pada nama geografi/gelar, huruf miring untuk istilah asing/judul karya, penulisan kata turunan (me- + KTPS), penulisan gabungan kata/kata majemuk.
-   - Kata Baku KBBI vs Bentuk Tidak Baku: misal analisis kata baku yang sering salah tulis (antre vs antri, sekadar vs sekedar, dsb).
-   - Tanda Baca & Sintaksis: tanda koma sebelum konjungsi pertentangan, titik dua, tanda petik langsung, tanda hubung.
-   - Kalimat Efektif & Logika Nalar: eliminasi subjek ganda, pleonasme, ketidaksejajaran bentuk (paralelisme).
-   - Stilistika & Majas: personifikasi, metafora, simile, litotes, hiperbola, paradoks, ironi.
-   - Wawasan isi materi konkret sesuai bab/sub-bab yang tertera pada teks bahan ajar.
-3. KUTIPAN MATERI (kutipanMateri) WAJIB DISERTAKAN PADA SETIAP BUTIR SOAL:
-   - Berikan kutipan/rujukan langsung kalimat dari materi yang menjadi dasar pembuatan soal (contoh: "Kutipan materi: 'Huruf kapital dipakai sebagai huruf pertama unsur nama gelar kehormatan yang diikuti nama orang.'").
-   - Keterangan ini akan langsung ditampilkan kepada siswa agar siswa langsung memahami rujukan materi secara ilmiah dan transparan.
-4. SETIAP SOAL HARUS BERSIFAT MANDIRI (self-contained) tanpa kata rujukan rancu seperti "Menurut teks di atas...".
-5. Penjelasan (exp/desc) harus padat dan mendalam (1-2 kalimat edukatif yang menerangkan kaidah yang benar).
-6. Format output WAJIB berupa JSON MURNI tanpa penjelasan dan tanpa pembungkus \`\`\`json.
+2. VALIDASI AKURASI EJAAN & ISTILAH (WAJIB):
+   - Verifikasi seluruh istilah KBBI V, EYD V, dan istilah sastra secara presisi.
+   - Jika naskah bahan ajar mengandung salah ketik/OCR (contoh: tertulis "in media stres"), WAJIB koreksi menjadi istilah ilmiah yang benar ("in medias res") dan jelaskan dengan gamblang agar tidak terjadi kontradiksi benar/salah bagi siswa!
+3. VARIASI TOPIK LUAS (DILARANG MONOTON):
+   - Kaidah Ejaan EYD V, Kata Baku KBBI vs Tidak Baku, Tanda Baca & Sintaksis, Kalimat Efektif, Stilistika & Majas, serta konsep spesifik dari sub-bab bahan ajar.
+4. KUTIPAN MATERI (kutipanMateri) WAJIB DISERTAKAN PADA SETIAP BUTIR SOAL.
+5. SETIAP SOAL HARUS BERSIFAT MANDIRI (self-contained) tanpa kata rujukan rancu seperti "Menurut teks di atas...".
+6. Untuk tebak_kata: sertakan "acceptedVariants" bila istilah punya variasi penulisan yang sah (misal ["IN MEDIAS RES", "IN MEDIA RES"]), dan "hintTrigger" (pemicu singkat 1 kalimat).
+7. Format output WAJIB berupa JSON MURNI tanpa penjelasan dan tanpa pembungkus \`\`\`json.
 
 STRUKTUR JSON YANG DIHASILKAN:
 {
@@ -680,7 +682,9 @@ STRUKTUR JSON YANG DIHASILKAN:
   "tebak_kata": [
     {
       "word": "KOSAKATA",
-      "clue": "Petunjuk makna istilah dari materi (Wajib kata tunggal HURUF KAPITAL tanpa spasi, 4-10 huruf)",
+      "acceptedVariants": ["KOSAKATA"],
+      "clue": "Petunjuk makna istilah dari materi (HURUF KAPITAL, 4-14 huruf)",
+      "hintTrigger": "Pemicu bantu singkat mengenai konteks atau huruf awal",
       "kutipanMateri": "Kutipan materi: '...'"
     }
   ],
@@ -720,7 +724,7 @@ STRUKTUR JSON YANG DIHASILKAN:
   "perbaiki_kalimat": [
     {
       "err": "Kalimat yang mengandung kesalahan tata bahasa/ejaan dari materi.",
-      "options": ["Versi perbaikan A", "Versi perbaikan B", "Versi perbaikan C"],
+      "options": ["Versi perbaikan paling tepat", "Versi salah 1", "Versi salah 2", "Versi salah 3"],
       "correct": 0,
       "exp": "Penjelasan kaidah ringkas.",
       "kutipanMateri": "Kutipan materi: '...'"
@@ -730,20 +734,22 @@ STRUKTUR JSON YANG DIHASILKAN:
     {
       "word": "KATA",
       "isBaku": true,
+      "bakuForm": "kata",
+      "exp": "Alasan baku/tidak baku",
       "kutipanMateri": "Kutipan materi: '...'"
     }
   ]
 }
 
 JUMLAH BUTIR TARGET:
-- kuis_pintar: TEPAT 15 BUTIR SOAL PILIHAN GANDA (berkualitas tinggi, bernomor 1 s.d. 15, opsi A s.d. D)
-- tebak_kata: 5 butir kata literasi KBBI bervariasi (BUKAN sastra/tema/alur terus menerus!)
-- susun_kata: 5 butir kata
-- teka_teki: 5 butir
-- tebak_sastra: 3 butir
-- sambung_cerita: 2 butir
-- perbaiki_kalimat: 3 butir
-- tantangan_cepat: 5 butir`;
+- kuis_pintar: 15 butir soal pilihan ganda (A-D)
+- tebak_kata: 8 butir kata/istilah literasi bervariasi
+- susun_kata: 6 butir kata
+- teka_teki: 6 butir
+- tebak_sastra: 5 butir
+- sambung_cerita: 3 butir
+- perbaiki_kalimat: 8 butir
+- tantangan_cepat: 8 butir`;
 
                 // Helper normalisasi dan penambahan kutipanMateri jika AI lupa menyertakan
                 const enrichQuestions = (rawObj) => {
@@ -754,34 +760,45 @@ JUMLAH BUTIR TARGET:
                         res.kuis_pintar = res.kuis_pintar.map((item, idx) => ({
                             id: `kp_${todayKey}_${idx + 1}`,
                             difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
-                            q: item.q || item.question || 'Pertanyaan kaidah kebahasaan',
-                            options: Array.isArray(item.options) ? item.options : ['Opsi A', 'Opsi B', 'Opsi C', 'Opsi D'],
+                            q: sanitizeKnownLiteraryTypos(item.q || item.question || 'Pertanyaan kaidah kebahasaan'),
+                            options: (Array.isArray(item.options) ? item.options : ['Opsi A', 'Opsi B', 'Opsi C', 'Opsi D']).map(sanitizeKnownLiteraryTypos),
                             answer: typeof item.answer === 'number' ? item.answer : 0,
-                            exp: item.exp || item.explanation || 'Pembahasan kaidah literasi.',
-                            kutipanMateri: item.kutipanMateri || `Rujukan materi "${materialTitle}": ${primarySummary || 'Kaidah literasi bahasa Indonesia.'}`
+                            exp: sanitizeKnownLiteraryTypos(item.exp || item.explanation || 'Pembahasan kaidah literasi.'),
+                            kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}": ${primarySummary || 'Kaidah literasi bahasa Indonesia.'}`)
                         }));
                     }
 
                     if (Array.isArray(res.tebak_kata)) {
-                        res.tebak_kata = res.tebak_kata.map((item, idx) => ({
-                            id: `tk_${todayKey}_${idx + 1}`,
-                            difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
-                            word: (item.word || '').toUpperCase().trim(),
-                            clue: item.clue || 'Istilah kosakata literasi baku',
-                            kutipanMateri: item.kutipanMateri || `Rujukan materi "${materialTitle}": ${item.clue || ''}`
-                        }));
+                        res.tebak_kata = res.tebak_kata.map((item, idx) => {
+                            const cleanWord = sanitizeKnownLiteraryTypos((item.word || '').toUpperCase().trim());
+                            const variants = Array.isArray(item.acceptedVariants)
+                                ? item.acceptedVariants.map(v => sanitizeKnownLiteraryTypos(String(v || '').toUpperCase().trim())).filter(Boolean)
+                                : [cleanWord];
+                            if (cleanWord === 'IN MEDIAS RES' && !variants.includes('IN MEDIA RES')) {
+                                variants.push('IN MEDIA RES');
+                            }
+                            return {
+                                id: `tk_${todayKey}_${idx + 1}`,
+                                difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
+                                word: cleanWord,
+                                acceptedVariants: Array.from(new Set([cleanWord, ...variants])),
+                                clue: sanitizeKnownLiteraryTypos(item.clue || 'Istilah kosakata literasi baku'),
+                                hintTrigger: sanitizeKnownLiteraryTypos(item.hintTrigger || ''),
+                                kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}": ${item.clue || ''}`)
+                            };
+                        });
                     }
 
                     if (Array.isArray(res.tebak_sastra)) {
                         res.tebak_sastra = res.tebak_sastra.map((item, idx) => ({
                             id: `ts_${todayKey}_${idx + 1}`,
                             difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
-                            quote: item.quote || '',
-                            question: item.question || 'Analisis karya sastra',
-                            options: Array.isArray(item.options) ? item.options : ['Opsi A', 'Opsi B', 'Opsi C', 'Opsi D'],
+                            quote: sanitizeKnownLiteraryTypos(item.quote || ''),
+                            question: sanitizeKnownLiteraryTypos(item.question || 'Analisis karya sastra'),
+                            options: (Array.isArray(item.options) ? item.options : ['Opsi A', 'Opsi B', 'Opsi C', 'Opsi D']).map(sanitizeKnownLiteraryTypos),
                             answer: typeof item.answer === 'number' ? item.answer : 0,
-                            desc: item.desc || item.exp || '',
-                            kutipanMateri: item.kutipanMateri || `Rujukan materi "${materialTitle}"`
+                            desc: sanitizeKnownLiteraryTypos(item.desc || item.exp || ''),
+                            kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}"`)
                         }));
                     }
 
@@ -789,11 +806,11 @@ JUMLAH BUTIR TARGET:
                         res.perbaiki_kalimat = res.perbaiki_kalimat.map((item, idx) => ({
                             id: `pk_${todayKey}_${idx + 1}`,
                             difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
-                            err: item.err || item.kalimat || '',
-                            options: Array.isArray(item.options) ? item.options : [],
+                            err: sanitizeKnownLiteraryTypos(item.err || item.kalimat || ''),
+                            options: (Array.isArray(item.options) ? item.options : []).map(sanitizeKnownLiteraryTypos),
                             correct: typeof item.correct === 'number' ? item.correct : 0,
-                            exp: item.exp || '',
-                            kutipanMateri: item.kutipanMateri || `Rujukan materi "${materialTitle}"`
+                            exp: sanitizeKnownLiteraryTypos(item.exp || ''),
+                            kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}"`)
                         }));
                     }
 
@@ -801,10 +818,10 @@ JUMLAH BUTIR TARGET:
                         res.teka_teki = res.teka_teki.map((item, idx) => ({
                             id: `tt_${todayKey}_${idx + 1}`,
                             difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
-                            riddle: item.riddle || item.prompt || '',
-                            answer: (item.answer || '').toUpperCase().trim(),
-                            clue: item.clue || item.hint || '',
-                            kutipanMateri: item.kutipanMateri || `Rujukan materi "${materialTitle}"`
+                            riddle: sanitizeKnownLiteraryTypos(item.riddle || item.prompt || ''),
+                            answer: sanitizeKnownLiteraryTypos((item.answer || '').toUpperCase().trim()),
+                            clue: sanitizeKnownLiteraryTypos(item.clue || item.hint || ''),
+                            kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}"`)
                         }));
                     }
 
@@ -812,9 +829,20 @@ JUMLAH BUTIR TARGET:
                         res.susun_kata = res.susun_kata.map((item, idx) => ({
                             id: `sk_${todayKey}_${idx + 1}`,
                             difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
-                            word: (item.word || '').toUpperCase().trim(),
-                            clue: item.clue || '',
-                            kutipanMateri: item.kutipanMateri || `Rujukan materi "${materialTitle}"`
+                            word: sanitizeKnownLiteraryTypos((item.word || '').toUpperCase().trim()),
+                            clue: sanitizeKnownLiteraryTypos(item.clue || ''),
+                            kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}"`)
+                        }));
+                    }
+
+                    if (Array.isArray(res.sambung_cerita)) {
+                        res.sambung_cerita = res.sambung_cerita.map((item, idx) => ({
+                            id: `sc_${todayKey}_${idx + 1}`,
+                            difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
+                            theme: sanitizeKnownLiteraryTypos(item.theme || ''),
+                            opener: sanitizeKnownLiteraryTypos(item.opener || item.prompt || ''),
+                            guide: sanitizeKnownLiteraryTypos(item.guide || item.guidance || 'Lanjutkan narasi dengan diksi memikat!'),
+                            kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}"`)
                         }));
                     }
 
@@ -822,9 +850,11 @@ JUMLAH BUTIR TARGET:
                         res.tantangan_cepat = res.tantangan_cepat.map((item, idx) => ({
                             id: `tc_${todayKey}_${idx + 1}`,
                             difficulty: idx % 2 === 0 ? 'santai' : 'tantangan',
-                            word: (item.word || '').toUpperCase().trim(),
+                            word: sanitizeKnownLiteraryTypos((item.word || '').toUpperCase().trim()),
                             isBaku: typeof item.isBaku === 'boolean' ? item.isBaku : true,
-                            kutipanMateri: item.kutipanMateri || `Rujukan materi "${materialTitle}"`
+                            bakuForm: sanitizeKnownLiteraryTypos(item.bakuForm || ''),
+                            exp: sanitizeKnownLiteraryTypos(item.exp || ''),
+                            kutipanMateri: sanitizeKnownLiteraryTypos(item.kutipanMateri || `Rujukan materi "${materialTitle}"`)
                         }));
                     }
 
@@ -2871,6 +2901,198 @@ ${knowledgeContext || 'Tidak ada data spesifik. Jawablah secara natural berdasar
                     reply: finalAnswer,
                     model: modelUsed,
                     timestamp: new Date().toISOString()
+                });
+            }
+
+            // ---------------------------------------------------------
+            // [BANK SOAL BATCH GENERATOR DARI SISTEMATIKA MATERI]
+            // ---------------------------------------------------------
+            case 'generate-bank-batch': {
+                const {
+                    materials,
+                    gameKey = 'kuis_pintar',
+                    batchIndex = 0,
+                    count = 20,
+                    excludeSamples = [],
+                    tier = 'free'
+                } = payload;
+
+                if (!Array.isArray(materials) || materials.length === 0) {
+                    return res.status(400).json({ error: 'Materi belum tersedia untuk membuat batch Bank Soal.' });
+                }
+
+                // Kumpulkan seluruh bagian/sistematika dari seluruh materi agar batchIndex menggilir materi yang berbeda-beda
+                const chunks = [];
+                materials.forEach((mat) => {
+                    const mTitle = mat.title || 'Modul Literasi';
+                    if (Array.isArray(mat.sections) && mat.sections.length > 0) {
+                        mat.sections.forEach((sec, sIdx) => {
+                            const secTxt = (sec.content || '').trim();
+                            if (secTxt.length >= 40) {
+                                chunks.push({
+                                    materialId: mat.id || mat.docId || mTitle,
+                                    materialTitle: mTitle,
+                                    sectionTitle: sec.title || `Bagian ${sIdx + 1}`,
+                                    text: secTxt
+                                });
+                            }
+                        });
+                    } else {
+                        const raw = (mat.rawContent || mat.fullText || mat.content || '').trim();
+                        if (raw.length >= 40) {
+                            const step = 2800;
+                            for (let offset = 0, part = 1; offset < raw.length && part <= 8; offset += step, part++) {
+                                chunks.push({
+                                    materialId: mat.id || mat.docId || mTitle,
+                                    materialTitle: mTitle,
+                                    sectionTitle: `Bagian ${part}`,
+                                    text: raw.slice(offset, offset + step)
+                                });
+                            }
+                        }
+                    }
+                });
+
+                if (chunks.length === 0) {
+                    return res.status(400).json({ error: 'Konten materi terlalu singkat untuk batch Bank Soal.' });
+                }
+
+                const picked = [];
+                let totalLen = 0;
+                const start = Math.abs(parseInt(batchIndex, 10) || 0) % chunks.length;
+                for (let k = 0; k < Math.min(3, chunks.length) && totalLen < 5000; k++) {
+                    const ch = chunks[(start + k) % chunks.length];
+                    picked.push(ch);
+                    totalLen += ch.text.length;
+                }
+
+                const refText = picked.map(p => `=== [${p.materialTitle} — ${p.sectionTitle}] ===\n${p.text.slice(0, 2200)}`).join('\n\n').slice(0, 5600);
+                const mainTitle = picked[0].materialTitle;
+                const safeCount = Math.min(25, Math.max(8, parseInt(count, 10) || 15));
+                const excludeListTxt = Array.isArray(excludeSamples) && excludeSamples.length > 0
+                    ? `\nDILARANG MENGULANG atau memiripkan dengan soal/kata berikut:\n- ${excludeSamples.slice(0, 35).join('\n- ')}\n`
+                    : '';
+
+                const schemaGuideMap = {
+                    kuis_pintar: `Buat array JSON "items" berisi ${safeCount} soal pilihan ganda (4 opsi A-D, 50% difficulty "santai" & 50% "tantangan"):\n{"items":[{"difficulty":"santai","q":"Pertanyaan lengkap mandiri?","options":["A","B","C","D"],"answer":0,"exp":"Pembahasan kaidah 1-2 kalimat.","kutipanMateri":"Kutipan materi: '...'"}]}`,
+                    perbaiki_kalimat: `Buat array JSON "items" berisi ${safeCount} soal perbaikan kalimat efektif & EYD V (50% "santai", 50% "tantangan"). Opsi harus 4 kalimat utuh dengan index "correct" menunjukkan satu-satunya kalimat yang paling baku:\n{"items":[{"difficulty":"santai","err":"Kalimat mengandung kesalahan ejaan/tata bahasa","options":["Kalimat benar baku","Kalimat salah 1","Kalimat salah 2","Kalimat salah 3"],"correct":0,"exp":"Alasan kaidah EYD V/KBBI.","kutipanMateri":"Kutipan materi: '...'"}]}`,
+                    tebak_kata: `Buat array JSON "items" berisi ${safeCount} kosakata/istilah literasi KBBI atau sastra (HURUF KAPITAL, 4-15 karakter). Pastikan ejaan istilah Latin/asing akurat 100% (misal "IN MEDIAS RES" bukan "IN MEDIA STRES"):\n{"items":[{"difficulty":"santai","word":"ISTILAH","acceptedVariants":["ISTILAH"],"clue":"Petunjuk makna yang akurat dan jelas.","hintTrigger":"Pemicu huruf awal/konteks","kutipanMateri":"Kutipan materi: '...'"}]}`,
+                    susun_kata: `Buat array JSON "items" berisi ${safeCount} kata sastra/kebahasaan (kata tunggal HURUF KAPITAL tanpa spasi, 5-11 huruf):\n{"items":[{"difficulty":"santai","word":"SINTAKSIS","clue":"Petunjuk definisi kata","kutipanMateri":"Kutipan materi: '...'"}]}`,
+                    teka_teki: `Buat array JSON "items" berisi ${safeCount} teka-teki sastra/kebahasaan kreatif:\n{"items":[{"difficulty":"santai","riddle":"Deskripsi teka-teki?","answer":"JAWABAN","clue":"Petunjuk singkat","exp":"Penjelasan jawaban","kutipanMateri":"Kutipan materi: '...'"}]}`,
+                    tebak_sastra: `Buat array JSON "items" berisi ${safeCount} soal analisis kutipan/karya sastra & majas:\n{"items":[{"difficulty":"santai","quote":"Kutipan kalimat/bait","question":"Pertanyaan analisis?","options":["Opsi A","Opsi B","Opsi C","Opsi D"],"answer":0,"desc":"Pembahasan literasi","kutipanMateri":"Kutipan materi: '...'"}]}`,
+                    sambung_cerita: `Buat array JSON "items" berisi ${Math.min(8, safeCount)} pemantik cerita imajinatif:\n{"items":[{"difficulty":"santai","opener":"Paragraf pembuka cerita...","guide":"Panduan kreatif lanjutan babak","kutipanMateri":"Kutipan materi: '...'"}]}`,
+                    tantangan_cepat: `Buat array JSON "items" berisi ${safeCount} uji cepat kata Baku vs Tidak Baku KBBI:\n{"items":[{"difficulty":"santai","word":"SEKADAR","isBaku":true,"bakuForm":"sekadar","exp":"Penjelasan KBBI singkat","kutipanMateri":"Kutipan materi: '...'"}]}`
+                };
+
+                const schemaGuide = schemaGuideMap[gameKey] || schemaGuideMap.kuis_pintar;
+                const batchSysPrompt = `Anda adalah Perancang Bank Soal Adaptif Cendekia Aksara (${tier === '5k' ? 'Skala 1:1000 Member 5K' : 'Skala 1:500 Member Free'}).
+Tugas: Dari materi "${mainTitle}", buat soal BARU yang belum pernah muncul sebelumnya.
+ATURAN:
+1. Cek akurasi fakta KBBI V, EYD V, & istilah sastra (perbaiki jika materi sumber ada salah ketik seperti "in media stres" -> "in medias res").
+2. Setiap soal wajib mandiri, tidak menyinggung nama pembuat/admin/aplikasi, dan menyertakan "kutipanMateri".
+3. Output WAJIB JSON MURNI tanpa markdown \`\`\`.
+${excludeListTxt}
+${schemaGuide}`;
+
+                const rawBatch = await generateWithFallback(batchSysPrompt, `MATERI SUMBER (Batch #${batchIndex}):\n\n${refText}`, 0.35, true, true);
+                const parsedBatch = extractJSON(rawBatch);
+                const rawItems = Array.isArray(parsedBatch?.items) ? parsedBatch.items : (Array.isArray(parsedBatch) ? parsedBatch : []);
+                const cleanStres = (v) => typeof v === 'string'
+                    ? v.replace(/\bin\s+medias?\s+stres\b/gi, (m) => m === m.toUpperCase() ? 'IN MEDIAS RES' : 'in medias res')
+                    : v;
+
+                const stamp = Date.now().toString(36);
+                const normalizedItems = rawItems
+                    .filter(Boolean)
+                    .map((item, idx) => {
+                        const base = {
+                            ...item,
+                            id: `ai_${gameKey}_${stamp}_b${batchIndex}_${idx}`,
+                            difficulty: (item.difficulty === 'tantangan' || item.difficulty === 'santai') ? item.difficulty : (idx % 2 === 0 ? 'santai' : 'tantangan'),
+                            materialTitle: mainTitle,
+                            kutipanMateri: cleanStres(item.kutipanMateri || `Rujukan materi "${mainTitle}"`)
+                        };
+                        if (base.q) base.q = cleanStres(base.q);
+                        if (base.question) base.question = cleanStres(base.question);
+                        if (base.clue) base.clue = cleanStres(base.clue);
+                        if (base.exp) base.exp = cleanStres(base.exp);
+                        if (base.desc) base.desc = cleanStres(base.desc);
+                        if (base.err) base.err = cleanStres(base.err);
+                        if (base.word) base.word = cleanStres(String(base.word).toUpperCase().trim());
+                        if (base.answer && typeof base.answer === 'string') base.answer = cleanStres(base.answer.toUpperCase().trim());
+                        if (Array.isArray(base.options)) base.options = base.options.map(cleanStres);
+                        if (gameKey === 'tebak_kata') {
+                            const vars = Array.isArray(base.acceptedVariants) ? base.acceptedVariants.map(v => cleanStres(String(v).toUpperCase().trim())) : [];
+                            if (base.word === 'IN MEDIAS RES' && !vars.includes('IN MEDIA RES')) vars.push('IN MEDIA RES');
+                            base.acceptedVariants = Array.from(new Set([base.word, ...vars].filter(Boolean)));
+                        }
+                        return base;
+                    });
+
+                return res.status(200).json({
+                    success: true,
+                    gameKey,
+                    batchIndex,
+                    materialTitle: mainTitle,
+                    items: normalizedItems
+                });
+            }
+
+            // ---------------------------------------------------------
+            // [REVIEW AI LANGSUNG UNTUK PERMAINAN SAMBUNG CERITA]
+            // ---------------------------------------------------------
+            case 'review-sambung-cerita': {
+                const {
+                    opener = '',
+                    guide = '',
+                    continuation = '',
+                    babak = 1,
+                    mode = 'santai',
+                    studentName = 'Siswa'
+                } = payload;
+
+                const cleanStory = sanitizeText(continuation).slice(0, 3000);
+                if (!cleanStory || cleanStory.trim().length < 15) {
+                    return res.status(400).json({ error: 'Lanjutan cerita terlalu singkat untuk direview.' });
+                }
+
+                const sysPrompt = `Kamu adalah Kurator Sastra & Mentor Menulis Kreatif di Cendekia Aksara yang hangat, objektif, dan cerdas.
+Tugasmu: Menilai lanjutan cerita yang ditulis siswa pada permainan "Sambung Cerita" (Babak ${babak}, Mode: ${mode}) secara langsung setelah siswa selesai menulis.
+
+Kriteria penilaian:
+1. Koherensi alur & kesinambungan dengan paragraf pemantik ("opener").
+2. Keberhasilan memenuhi tantangan panduan kreatif ("guide").
+3. Kekuatan diksi, citraan/majas, dan ketepatan EYD V.
+
+Kembalikan HANYA JSON murni tanpa pembungkus markdown:
+{
+  "score": 85,
+  "praise": "Apresiasi spesifik 1-2 kalimat tentang hal paling kuat dari lanjutan ceritamu.",
+  "review": "Evaluasi menyeluruh 2-3 kalimat mengenai alur, koherensi dengan pemantik, diksi, dan ejaan.",
+  "suggestion": "Saran konkret 1 kalimat untuk memperkuat efek dramatis di babak berikutnya.",
+  "correctedSample": "Contoh polesan 1 kalimat milik siswa (dipertahankan idenya) agar makin puitis/efektif sesuai EYD V."
+}`;
+
+                const usrPrompt = `Nama Siswa: ${sanitizeText(studentName)}
+Pemantik Pembuka: "${sanitizeText(opener)}"
+Panduan Kreatif: "${sanitizeText(guide)}"
+
+Lanjutan Cerita Siswa:
+"""
+${cleanStory}
+"""`;
+
+                const rawReview = await generateWithFallback(sysPrompt, usrPrompt, 0.4, true, true);
+                const parsedReview = extractJSON(rawReview);
+
+                const finalScore = Math.min(100, Math.max(55, parseInt(parsedReview?.score, 10) || 84));
+                return res.status(200).json({
+                    success: true,
+                    score: finalScore,
+                    praise: parsedReview?.praise || 'Pilihan kalimat pembukamu sudah terhubung baik dengan atmosfer cerita.',
+                    review: parsedReview?.review || 'Alur lanjutan ceritamu mengalir cukup wajar dan berhasil merespons pemantik. Perhatikan keserasian diksi dan ketepatan tanda baca dialog/narasi agar suasana semakin hidup.',
+                    suggestion: parsedReview?.suggestion || 'Perkuat detail sensorik (penglihatan/suara) untuk membangun ketegangan sebelum memasuki babak selanjutnya.',
+                    correctedSample: parsedReview?.correctedSample || ''
                 });
             }
 

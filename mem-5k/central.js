@@ -312,10 +312,16 @@ const CendekiaApp = (function () {
             const allGameKeys = ['kuis_pintar', 'tebak_kata', 'susun_kata', 'teka_teki', 'tebak_sastra', 'sambung_cerita', 'perbaiki_kalimat', 'tantangan_cepat'];
             const todayResults = {};
             const allModes = ['santai', 'tantangan', 'acak'];
+            const bankServedMap = {};
             allGameKeys.forEach(gk => {
                 allModes.forEach(m => {
                     const r = getGameResult(gk, m);
                     if (r) todayResults[`${gk}_${m}`] = r;
+                    const srv = getServedQuestionHistory(gk, m);
+                    const ids = Object.keys(srv || {});
+                    if (ids.length > 0) {
+                        bankServedMap[`${gk}_${m}`] = ids.slice(-Math.min(ids.length, BANK_CYCLE_LIMIT));
+                    }
                 });
             });
 
@@ -329,6 +335,7 @@ const CendekiaApp = (function () {
                 completedChallengesToday: completedToday,
                 readToday: readToday,
                 gameResultsToday: todayResults,
+                bankServedMap: bankServedMap,
                 updatedAt: new Date().toISOString()
             }, { merge: true });
         } catch (err) {
@@ -1940,8 +1947,9 @@ const CendekiaApp = (function () {
                 userName: tx.userName || '',
                 userEmail: tx.userEmail || ''
             };
+            txs = Array.isArray(txs) ? txs.filter(x => (x.invoiceNo || x.orderId) !== newTx.invoiceNo) : [];
             txs.unshift(newTx);
-            localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(txs));
+            localStorage.setItem(STORAGE_KEY_TRANSACTIONS, JSON.stringify(txs.slice(0, 60)));
 
             // Simpan ke Firestore transactions jika bridge aktif
             try {
@@ -1952,7 +1960,7 @@ const CendekiaApp = (function () {
                         ...newTx,
                         uid: uid,
                         createdAt: new Date().toISOString()
-                    });
+                    }, { merge: true });
                 }
             } catch (err) {
                 console.warn('[Cendekia Central] Sync transaction firestore warning:', err);
@@ -2570,6 +2578,15 @@ const CendekiaApp = (function () {
                                 const mapI = new Map();
                                 [...m.ideas, ...localIdeas].forEach(i => { if (i && i.id) mapI.set(i.id, i); });
                                 localStorage.setItem(STORAGE_KEY_IDEAS, JSON.stringify(Array.from(mapI.values())));
+                            }
+                            if (m.bankServedMap && typeof m.bankServedMap === 'object') {
+                                Object.keys(m.bankServedMap).forEach(compositeKey => {
+                                    const arr = m.bankServedMap[compositeKey];
+                                    if (!Array.isArray(arr) || arr.length === 0) return;
+                                    const itemMode = compositeKey.endsWith('_tantangan') ? 'tantangan' : (compositeKey.endsWith('_acak') ? 'acak' : 'santai');
+                                    const gKey = compositeKey.replace(/_(santai|tantangan|acak)$/, '');
+                                    markQuestionsServed(gKey, arr, itemMode);
+                                });
                             }
                             if (m.todayDateKey === todayKey) {
                                 if (m.completedChallengesToday && typeof m.completedChallengesToday === 'object') {
@@ -4085,79 +4102,247 @@ const CendekiaApp = (function () {
         { id: "sc_t_3", difficulty: "tantangan", opener: "Di pasar malam yang hanya muncul setahun sekali, seorang penjual menawarkan botol-botol kaca berisi suara tawa masa kecil yang telah lama hilang...", guide: "Eksplorasi tema nostalgia dengan gaya bahasa metafora dan akhir yang menyentuh hati." }
     ];
 
-    function getQuestionBank(gameKey) {
-        const enrichCitation = (items) => {
-            if (!Array.isArray(items)) return [];
-            return items.map(item => {
-                if (!item.kutipanMateri) {
-                    if (item.exp || item.explanation || item.desc) {
-                        item.kutipanMateri = `Rujukan Kaidah Bahan Ajar: "${item.exp || item.explanation || item.desc}"`;
-                    } else if (item.clue || item.hint) {
-                        item.kutipanMateri = `Rujukan Kosakata KBBI & Materi: "${item.clue || item.hint}"`;
-                    } else {
-                        item.kutipanMateri = `Rujukan Kurikulum Literasi Cendekia Aksara.`;
-                    }
-                }
-                return item;
-            });
-        };
+    const BANK_CYCLE_LIMIT = IS_MEM_5K ? 1000 : 500;
+    const _remoteBankLoadedAt = {};
+    const _bankReplenishInFlight = {};
+    let _seedBankPromise = null;
 
+    function sanitizeLiteraryText(val) {
+        if (typeof val !== 'string') return val;
+        return val.replace(/\bin\s+medias?\s+stres\b/gi, (m) => (m === m.toUpperCase() ? 'IN MEDIAS RES' : 'in medias res'));
+    }
+
+    function getQuestionSignature(item) {
+        if (!item || typeof item !== 'object') return '';
+        const raw = item.question || item.q || item.err || item.word || item.prompt || item.riddle || item.opener || item.quote || '';
+        return String(raw).toLowerCase().replace(/\s+/g, ' ').trim();
+    }
+
+    function sanitizeQuestionItem(gameKey, rawItem) {
+        if (!rawItem || typeof rawItem !== 'object') return null;
+        const item = { ...rawItem };
+        const textFields = ['q', 'question', 'clue', 'hint', 'hintTrigger', 'exp', 'desc', 'explanation', 'err', 'word', 'answer', 'riddle', 'quote', 'prompt', 'opener', 'guide', 'kutipanMateri', 'bakuForm', 'materialTitle'];
+        textFields.forEach((f) => {
+            if (typeof item[f] === 'string') item[f] = sanitizeLiteraryText(item[f]);
+        });
+        if (Array.isArray(item.options)) {
+            item.options = item.options.map(sanitizeLiteraryText);
+        }
+        if (Array.isArray(item.acceptedVariants)) {
+            item.acceptedVariants = item.acceptedVariants.map(v => sanitizeLiteraryText(String(v).toUpperCase().trim()));
+        }
+        if (item.word) item.word = String(item.word).toUpperCase().trim();
+        if (typeof item.answer === 'string' && (gameKey === 'teka_teki' || gameKey === 'tebak_kata' || gameKey === 'susun_kata')) {
+            item.answer = item.answer.toUpperCase().trim();
+        }
+        if (gameKey === 'teka_teki') {
+            if (!item.prompt && item.riddle) item.prompt = item.riddle;
+            if (!item.riddle && item.prompt) item.riddle = item.prompt;
+        }
+        if (gameKey === 'tebak_kata') {
+            const variants = Array.isArray(item.acceptedVariants) ? item.acceptedVariants.slice() : [];
+            if (item.word && !variants.includes(item.word)) variants.unshift(item.word);
+            if (item.word === 'IN MEDIAS RES' && !variants.includes('IN MEDIA RES')) variants.push('IN MEDIA RES');
+            item.acceptedVariants = Array.from(new Set(variants.filter(Boolean)));
+            if (!item.hintTrigger && item.word) {
+                const lettersOnly = item.word.replace(/[^A-Z]/g, '');
+                item.hintTrigger = `Diawali huruf "${item.word.charAt(0)}" (${lettersOnly.length} huruf)`;
+            }
+        }
+        if (!item.kutipanMateri) {
+            if (item.exp || item.explanation || item.desc) {
+                item.kutipanMateri = `Rujukan Kaidah Bahan Ajar: "${item.exp || item.explanation || item.desc}"`;
+            } else if (item.clue || item.hint) {
+                item.kutipanMateri = `Rujukan Kosakata KBBI & Materi: "${item.clue || item.hint}"`;
+            } else {
+                item.kutipanMateri = `Rujukan Kurikulum Literasi Cendekia Aksara.`;
+            }
+        }
+        return item;
+    }
+
+    function isValidQuestionForGame(gameKey, item) {
+        if (!item || typeof item !== 'object') return false;
+        if (gameKey === 'kuis_pintar') {
+            const hasQ = typeof (item.q || item.question) === 'string' && (item.q || item.question).trim().length >= 6;
+            const hasOpts = Array.isArray(item.options) && item.options.length >= 2;
+            const ansIdx = typeof item.answer === 'number' ? item.answer : item.correct;
+            return hasQ && hasOpts && typeof ansIdx === 'number' && ansIdx >= 0 && ansIdx < item.options.length;
+        }
+        if (gameKey === 'tebak_kata') {
+            return typeof item.word === 'string' && item.word.replace(/[^A-Z]/g, '').length >= 3 && typeof (item.clue || item.hint) === 'string';
+        }
+        if (gameKey === 'perbaiki_kalimat') {
+            return typeof item.err === 'string' && item.err.trim().length >= 6 && Array.isArray(item.options) && item.options.length >= 2;
+        }
+        if (gameKey === 'susun_kata') {
+            return typeof item.word === 'string' && /^[A-Z]{3,}$/.test(item.word.replace(/\s+/g, '')) && typeof (item.clue || item.hint) === 'string';
+        }
+        if (gameKey === 'teka_teki') {
+            return typeof (item.prompt || item.riddle) === 'string' && typeof (item.answer || item.word) === 'string';
+        }
+        if (gameKey === 'tebak_sastra') {
+            return typeof item.question === 'string' && Array.isArray(item.options) && item.options.length >= 2;
+        }
+        if (gameKey === 'sambung_cerita') {
+            return typeof item.opener === 'string' && item.opener.trim().length >= 15;
+        }
+        if (gameKey === 'tantangan_cepat') {
+            return typeof item.word === 'string' && typeof item.isBaku === 'boolean';
+        }
+        return true;
+    }
+
+    function ensureSeedBankLoaded() {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return Promise.resolve(false);
+        if (window.CENDEKIA_BANK_SEED) return Promise.resolve(true);
+        if (_seedBankPromise) return _seedBankPromise;
+        _seedBankPromise = new Promise((resolve) => {
+            const existing = document.querySelector('script[data-cendekia-seed="1"]');
+            if (existing) {
+                setTimeout(() => resolve(!!window.CENDEKIA_BANK_SEED), 600);
+                return;
+            }
+            const timer = setTimeout(() => resolve(!!window.CENDEKIA_BANK_SEED), 1800);
+            const s = document.createElement('script');
+            s.src = '/js/bank-soal-seed.js';
+            s.async = true;
+            s.dataset.cendekiaSeed = '1';
+            s.onload = () => { clearTimeout(timer); resolve(!!window.CENDEKIA_BANK_SEED); };
+            s.onerror = () => { clearTimeout(timer); resolve(false); };
+            (document.head || document.documentElement).appendChild(s);
+        });
+        return _seedBankPromise;
+    }
+
+    function getDynamicPerbaikiCount() {
+        const min = 15;
+        const max = 25;
+        if (!IS_MEM_5K) return 10;
+        const storageKey = 'cendekia_pk_last_count_5k';
+        let prev = 0;
+        try { prev = parseInt(localStorage.getItem(storageKey) || '0', 10) || 0; } catch (e) {}
+        let chosen = min + Math.floor(Math.random() * (max - min + 1));
+        if (chosen === prev) {
+            chosen = min + ((chosen - min + 1 + Math.floor(Math.random() * 5)) % (max - min + 1));
+        }
+        try { localStorage.setItem(storageKey, String(chosen)); } catch (e) {}
+        return chosen;
+    }
+
+    function getQuestionBank(gameKey) {
+        let defaults = [];
+        if (gameKey === 'kuis_pintar') defaults = DEFAULT_BANK_KUIS_PINTAR;
+        else if (gameKey === 'tebak_kata') defaults = DEFAULT_BANK_TEBAK_KATA;
+        else if (gameKey === 'susun_kata') defaults = DEFAULT_BANK_SUSUN_KATA;
+        else if (gameKey === 'teka_teki') defaults = DEFAULT_BANK_TEKA_TEKI;
+        else if (gameKey === 'tebak_sastra') defaults = DEFAULT_BANK_TEBAK_SASTRA;
+        else if (gameKey === 'perbaiki_kalimat') defaults = DEFAULT_BANK_PERBAIKI_KALIMAT;
+        else if (gameKey === 'tantangan_cepat') defaults = DEFAULT_BANK_TANTANGAN_CEPAT;
+        else if (gameKey === 'sambung_cerita') defaults = DEFAULT_BANK_SAMBUNG_CERITA;
+
+        const seedList = (typeof window !== 'undefined' && window.CENDEKIA_BANK_SEED && Array.isArray(window.CENDEKIA_BANK_SEED[gameKey]))
+            ? window.CENDEKIA_BANK_SEED[gameKey]
+            : [];
+
+        let stored = [];
         try {
-            const key = 'cendekia_qbank_' + gameKey;
-            const raw = localStorage.getItem(key);
+            const raw = localStorage.getItem('cendekia_qbank_' + gameKey);
             if (raw) {
                 const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed) && parsed.length > 0) return enrichCitation(parsed);
+                if (Array.isArray(parsed)) stored = parsed;
             }
         } catch (e) {}
 
-        let fallback = [];
-        if (gameKey === 'kuis_pintar') fallback = DEFAULT_BANK_KUIS_PINTAR;
-        else if (gameKey === 'tebak_kata') fallback = DEFAULT_BANK_TEBAK_KATA;
-        else if (gameKey === 'susun_kata') fallback = DEFAULT_BANK_SUSUN_KATA;
-        else if (gameKey === 'teka_teki') fallback = DEFAULT_BANK_TEKA_TEKI;
-        else if (gameKey === 'tebak_sastra') fallback = DEFAULT_BANK_TEBAK_SASTRA;
-        else if (gameKey === 'perbaiki_kalimat') fallback = DEFAULT_BANK_PERBAIKI_KALIMAT;
-        else if (gameKey === 'tantangan_cepat') fallback = DEFAULT_BANK_TANTANGAN_CEPAT;
-        else if (gameKey === 'sambung_cerita') fallback = DEFAULT_BANK_SAMBUNG_CERITA;
+        const combined = [...stored, ...seedList, ...defaults];
+        const deduped = [];
+        const seenIds = new Set();
+        const seenSigs = new Set();
 
-        fallback = enrichCitation(fallback);
+        for (let i = 0; i < combined.length; i++) {
+            const clean = sanitizeQuestionItem(gameKey, combined[i]);
+            if (!clean || !isValidQuestionForGame(gameKey, clean)) continue;
+            const id = String(clean.id || `q_${gameKey}_${i}`);
+            clean.id = id;
+            const sig = getQuestionSignature(clean);
+            if (seenIds.has(id) || (sig && seenSigs.has(sig))) continue;
+            seenIds.add(id);
+            if (sig) seenSigs.add(sig);
+            deduped.push(clean);
+            if (deduped.length >= BANK_CYCLE_LIMIT + 100) break;
+        }
 
         try {
-            localStorage.setItem('cendekia_qbank_' + gameKey, JSON.stringify(fallback));
+            if (deduped.length !== stored.length) {
+                localStorage.setItem('cendekia_qbank_' + gameKey, JSON.stringify(deduped));
+            }
         } catch (e) {}
-        return fallback.slice();
+        return deduped;
     }
 
     function addToQuestionBank(gameKey, items) {
-        if (!Array.isArray(items) || items.length === 0) return;
+        if (!Array.isArray(items) || items.length === 0) return 0;
         try {
             const current = getQuestionBank(gameKey);
+            const seenIds = new Set(current.map(c => c.id));
+            const seenSigs = new Set(current.map(getQuestionSignature).filter(Boolean));
             let addedCount = 0;
 
-            items.forEach((item, idx) => {
-                const text = (item.question || item.q || item.word || item.prompt || '').trim().toLowerCase();
-                const exists = current.some(c => {
-                    const cText = (c.question || c.q || c.word || c.prompt || '').trim().toLowerCase();
-                    return cText && cText === text;
-                });
-                if (!exists) {
-                    const newItem = {
-                        id: item.id || (`ai_${gameKey}_${Date.now()}_${idx}`),
-                        difficulty: item.difficulty || (idx % 2 === 0 ? 'santai' : 'tantangan'),
-                        ...item
-                    };
-                    current.push(newItem);
-                    addedCount++;
-                }
+            items.forEach((rawItem, idx) => {
+                const clean = sanitizeQuestionItem(gameKey, rawItem);
+                if (!clean || !isValidQuestionForGame(gameKey, clean)) return;
+                const sig = getQuestionSignature(clean);
+                const id = clean.id || `ai_${gameKey}_${Date.now().toString(36)}_${idx}`;
+                if (seenIds.has(id) || (sig && seenSigs.has(sig))) return;
+                clean.id = id;
+                clean.difficulty = (clean.difficulty === 'santai' || clean.difficulty === 'tantangan') ? clean.difficulty : (idx % 2 === 0 ? 'santai' : 'tantangan');
+                seenIds.add(id);
+                if (sig) seenSigs.add(sig);
+                current.unshift(clean);
+                addedCount++;
             });
 
             if (addedCount > 0) {
-                localStorage.setItem('cendekia_qbank_' + gameKey, JSON.stringify(current));
+                const trimmed = current.slice(0, BANK_CYCLE_LIMIT + 100);
+                localStorage.setItem('cendekia_qbank_' + gameKey, JSON.stringify(trimmed));
             }
+            return addedCount;
         } catch (e) {
             console.warn('[Cendekia Central] Gagal menambahkan soal ke Bank Soal:', e);
+            return 0;
         }
+    }
+
+    async function loadRemoteQuestionBank(gameKey, forceRefresh = false) {
+        const now = Date.now();
+        if (!forceRefresh && _remoteBankLoadedAt[gameKey] && (now - _remoteBankLoadedAt[gameKey] < 10 * 60 * 1000)) {
+            return getQuestionBank(gameKey);
+        }
+        try {
+            const fb = await getFirebaseBridge();
+            if (fb && fb.db) {
+                const qRef = fb.query(
+                    fb.collection(fb.db, 'bank_soal_batches'),
+                    fb.where('gameKey', '==', gameKey),
+                    fb.limit(35)
+                );
+                const snap = await fb.getDocs(qRef);
+                const collected = [];
+                snap.forEach((d) => {
+                    const data = d.data() || {};
+                    if (Array.isArray(data.items)) {
+                        data.items.forEach(it => collected.push(it));
+                    }
+                });
+                if (collected.length > 0) {
+                    addToQuestionBank(gameKey, collected);
+                }
+                _remoteBankLoadedAt[gameKey] = now;
+            }
+        } catch (e) {
+            console.warn('[Cendekia Central] Load bank_soal_batches warn:', e?.message || e);
+        }
+        return getQuestionBank(gameKey);
     }
 
     function normalizeGameMode(mode) {
@@ -4186,11 +4371,110 @@ const CendekiaApp = (function () {
         try {
             const history = getServedQuestionHistory(gameKey, m);
             const now = Date.now();
-            questionIds.forEach(id => {
-                if (id) history[id] = now;
+            questionIds.forEach((id, idx) => {
+                if (id) history[id] = now + idx;
             });
-            localStorage.setItem('cendekia_served_' + gameKey + '_' + m, JSON.stringify(history));
+            // Pertahankan jendela siklus non-repetitif sesuai tier (500 Free / 1000 5K)
+            const entries = Object.entries(history);
+            if (entries.length > BANK_CYCLE_LIMIT) {
+                entries.sort((a, b) => (a[1] || 0) - (b[1] || 0));
+                const trimmedObj = {};
+                entries.slice(entries.length - BANK_CYCLE_LIMIT).forEach(([k, v]) => {
+                    trimmedObj[k] = v;
+                });
+                localStorage.setItem('cendekia_served_' + gameKey + '_' + m, JSON.stringify(trimmedObj));
+            } else {
+                localStorage.setItem('cendekia_served_' + gameKey + '_' + m, JSON.stringify(history));
+            }
         } catch (e) {}
+    }
+
+    function getQuestionSelectionStats(gameKey, mode = 'santai') {
+        const m = normalizeGameMode(mode);
+        const bank = getQuestionBank(gameKey);
+        const history = getServedQuestionHistory(gameKey, m);
+        const total = bank.length;
+        let served = 0;
+        bank.forEach((q) => {
+            if (history[q.id]) served++;
+        });
+        return {
+            total,
+            served,
+            unserved: Math.max(0, total - served),
+            cycleLimit: BANK_CYCLE_LIMIT,
+            mode: m
+        };
+    }
+
+    async function maybeReplenishBankFromMaterials(gameKey, materialsList = null) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+        if (_bankReplenishInFlight[gameKey]) return 0;
+
+        const tsKey = 'cendekia_autogen_ts_' + gameKey;
+        try {
+            const lastTs = parseInt(localStorage.getItem(tsKey) || '0', 10) || 0;
+            if (Date.now() - lastTs < 8 * 60 * 1000) return 0;
+        } catch (e) {}
+
+        _bankReplenishInFlight[gameKey] = true;
+        try {
+            const materials = Array.isArray(materialsList) && materialsList.length > 0
+                ? materialsList
+                : await getAllMaterials().catch(() => []);
+            if (!Array.isArray(materials) || materials.length === 0) return 0;
+
+            const existingBank = getQuestionBank(gameKey);
+            const batchIndex = Math.floor(existingBank.length / 15) + (Date.now() % 7);
+            const excludeSamples = existingBank
+                .slice(0, 35)
+                .map(q => (q.question || q.q || q.err || q.word || q.prompt || q.opener || '').slice(0, 90))
+                .filter(Boolean);
+
+            localStorage.setItem(tsKey, String(Date.now()));
+
+            const res = await fetch('/api/central', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    action: 'generate-bank-batch',
+                    materials: materials.slice(0, 8),
+                    gameKey,
+                    batchIndex,
+                    count: gameKey === 'sambung_cerita' ? 6 : 20,
+                    excludeSamples,
+                    tier: IS_MEM_5K ? '5k' : 'free'
+                })
+            });
+            if (!res.ok) return 0;
+            const data = await res.json().catch(() => ({}));
+            const items = Array.isArray(data.items) ? data.items : [];
+            if (items.length === 0) return 0;
+
+            const added = addToQuestionBank(gameKey, items);
+            try {
+                const fb = await getFirebaseBridge();
+                if (fb && fb.db) {
+                    const batchId = `${gameKey}_auto_${Date.now().toString(36)}`;
+                    await fb.setDoc(fb.doc(fb.db, 'bank_soal_batches', batchId), {
+                        gameKey,
+                        dateKey: getTodayDateKeyWIB(),
+                        materialTitle: data.materialTitle || 'Kurikulum Literasi',
+                        count: items.length,
+                        items,
+                        tier: IS_MEM_5K ? '5k' : 'free',
+                        createdAt: Date.now()
+                    });
+                }
+            } catch (fsErr) {
+                console.warn('[Cendekia Central] Auto batch Firestore save warn:', fsErr?.message || fsErr);
+            }
+            return added;
+        } catch (e) {
+            return 0;
+        } finally {
+            _bankReplenishInFlight[gameKey] = false;
+        }
     }
 
     function selectQuestionsFromBank(gameKey, count, mode = 'santai') {
@@ -4199,79 +4483,72 @@ const CendekiaApp = (function () {
 
         const normalizedMode = normalizeGameMode(mode);
 
-        // 1. Filter berbasis mode permainan secara ketat dan mandiri
-        let filtered = [];
+        // 1. Filter berbasis mode permainan tanpa kehilangan pool cadangan
+        let primaryPool = [];
         if (normalizedMode === 'santai') {
             const santaiOnly = bank.filter(q => q.difficulty === 'santai');
-            filtered = santaiOnly.length >= count ? santaiOnly : bank.slice();
+            primaryPool = santaiOnly.length >= count ? santaiOnly : bank.slice();
         } else if (normalizedMode === 'tantangan') {
             const tantanganOnly = bank.filter(q => q.difficulty === 'tantangan');
-            filtered = tantanganOnly.length >= count ? tantanganOnly : bank.slice();
-        } else if (normalizedMode === 'acak') {
-            // Mode acak: kombinasi berimbang antara santai & tantangan
-            const santaiList = bank.filter(q => q.difficulty === 'santai');
-            const tantanganList = bank.filter(q => q.difficulty === 'tantangan');
-            if (santaiList.length > 0 && tantanganList.length > 0) {
-                const half = Math.ceil(count / 2);
-                const sShuff = santaiList.slice().sort(() => 0.5 - Math.random());
-                const tShuff = tantanganList.slice().sort(() => 0.5 - Math.random());
-                filtered = [...sShuff.slice(0, half), ...tShuff.slice(0, count - half)];
-                filtered.sort(() => 0.5 - Math.random());
-            } else {
-                filtered = bank.slice().sort(() => 0.5 - Math.random());
-            }
+            primaryPool = tantanganOnly.length >= count ? tantanganOnly : bank.slice();
         } else {
-            filtered = bank.slice();
+            primaryPool = bank.slice();
         }
 
-        // 2. Filter Anti-Repetisi 7 Hari (Cooldown 7x24 jam per mode independen)
-        const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-        const now = Date.now();
+        // 2. Pelacakan Ketat "BELUM" vs "SUDAH" (Siklus 1:500 Free / 1:1000 5K)
         const servedHistory = getServedQuestionHistory(gameKey, normalizedMode);
+        const belum = [];
+        const sudah = [];
 
-        const eligible = [];
-        const cooledDown = [];
-
-        filtered.forEach(q => {
+        primaryPool.forEach(q => {
             const servedTime = servedHistory[q.id];
-            if (!servedTime || (now - servedTime >= SEVEN_DAYS_MS)) {
-                eligible.push(q);
+            if (!servedTime) {
+                belum.push(q);
             } else {
-                cooledDown.push({ q, servedTime });
+                sudah.push({ q, servedTime });
             }
         });
 
-        // 3. Acak urutan kumpulan soal yang eligible (Fisher-Yates Shuffle)
-        for (let i = eligible.length - 1; i > 0; i--) {
+        // Acak soal "BELUM" agar bervariasi tiap putaran
+        for (let i = belum.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));
-            [eligible[i], eligible[j]] = [eligible[j], eligible[i]];
+            [belum[i], belum[j]] = [belum[j], belum[i]];
         }
 
-        let selected = eligible.slice(0, count);
+        let selected = belum.slice(0, count);
 
-        // 4. Jika jumlah soal eligible < count, ambil sisa dari soal yang paling lama tidak disajikan
+        // 3. Jika soal "BELUM" di mode ini < target, cari dulu soal "BELUM" dari seluruh bank
+        if (selected.length < count && primaryPool.length < bank.length) {
+            const selectedIds = new Set(selected.map(s => s.id));
+            const extraBelum = bank.filter(q => !selectedIds.has(q.id) && !servedHistory[q.id]);
+            for (let i = extraBelum.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [extraBelum[i], extraBelum[j]] = [extraBelum[j], extraBelum[i]];
+            }
+            selected = selected.concat(extraBelum.slice(0, count - selected.length));
+        }
+
+        // 4. Jika seluruh siklus sudah terpakai, ambil yang paling lama muncul ("sudah" terlama)
         if (selected.length < count) {
-            cooledDown.sort((a, b) => (a.servedTime || 0) - (b.servedTime || 0));
-            const needed = count - selected.length;
-            for (let i = 0; i < needed && i < cooledDown.length; i++) {
-                selected.push(cooledDown[i].q);
+            sudah.sort((a, b) => (a.servedTime || 0) - (b.servedTime || 0));
+            const selectedIds = new Set(selected.map(s => s.id));
+            for (let i = 0; i < sudah.length && selected.length < count; i++) {
+                if (!selectedIds.has(sudah[i].q.id)) {
+                    selected.push(sudah[i].q);
+                    selectedIds.add(sudah[i].q.id);
+                }
             }
         }
 
-        // Jika masih kurang dari target, ambil sisa dari filtered
-        if (selected.length < count) {
-            const remaining = filtered.filter(q => !selected.some(s => s.id === q.id));
-            selected = selected.concat(remaining.slice(0, count - selected.length));
-        }
-
-        // Acak sekali lagi susunan paket soal
+        // Acak urutan akhir agar santai/tantangan pada mode acak tetap tercampur alami
         for (let i = selected.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));
             [selected[i], selected[j]] = [selected[j], selected[i]];
         }
 
-        // 5. Tandai soal-soal terpilih agar tertahan 7 hari ke depan untuk mode ini
+        // 5. Tandai status "SUDAH" dan sinkronkan ke cloud memory
         markQuestionsServed(gameKey, selected.map(q => q.id), normalizedMode);
+        scheduleCloudMemorySync();
 
         return selected;
     }
@@ -4328,7 +4605,7 @@ const CendekiaApp = (function () {
             list.push(
                 { key: 'tebak_sastra', title: 'Tebak Sastra', link: `${PORTAL_PREFIX}/permainan/tebak-sastra.html`, total: 10, icon: 'book-open', color: '#059669', bg: '#dcfce7' },
                 { key: 'sambung_cerita', title: 'Sambung Cerita', link: `${PORTAL_PREFIX}/permainan/sambung-cerita.html`, total: 3, icon: 'book-text', color: '#2563eb', bg: '#dbeafe' },
-                { key: 'perbaiki_kalimat', title: 'Perbaiki Kalimat', link: `${PORTAL_PREFIX}/permainan/perbaiki-kalimat.html`, total: 10, icon: 'spell-check', color: '#e11d48', bg: '#ffe4e6' },
+                { key: 'perbaiki_kalimat', title: 'Perbaiki Kalimat', link: `${PORTAL_PREFIX}/permainan/perbaiki-kalimat.html`, total: IS_MEM_5K ? 20 : 10, icon: 'spell-check', color: '#e11d48', bg: '#ffe4e6' },
                 { key: 'tantangan_cepat', title: 'Tantangan Cepat', link: `${PORTAL_PREFIX}/permainan/tantangan-cepat.html`, total: 10, icon: 'timer', color: '#ea580c', bg: '#ffedd5' },
                 { key: 'tulis_aku', title: 'Tulis Aku (Si Beruang)', link: `${PORTAL_PREFIX}/permainan/tulis-aku.html`, total: 8, icon: 'feather', color: '#b45309', bg: '#fef3c7' }
             );
@@ -4353,12 +4630,17 @@ const CendekiaApp = (function () {
                 answered = draft.rIndex;
             }
 
+            const effectiveTotal = (draft && Array.isArray(draft.questions) && draft.questions.length > 0)
+                ? draft.questions.length
+                : g.total;
+
             // Jika permainan sedang berjalan dan belum tuntas
-            if (answered > 0 && answered < g.total) {
+            if (answered > 0 && answered < effectiveTotal) {
                 unfinished.push({
                     ...g,
+                    total: effectiveTotal,
                     answeredCount: answered,
-                    remainingCount: g.total - answered,
+                    remainingCount: effectiveTotal - answered,
                     mode: activeMode,
                     savedAt: draft.savedAt
                 });
@@ -4933,42 +5215,60 @@ const CendekiaApp = (function () {
         return poolDoc;
     }
 
-    // Helper sinkronisasi latihan harian untuk game/kuis (Arsitektur First User of the Day + Offline Bank Soal)
+    // Helper sinkronisasi latihan harian untuk game/kuis (Pra-generasi Bank Soal 1:500/1:1000 + Anti-Repetisi Ketat)
     async function ensureDailyGame(gameKey, options = {}) {
         const { onLoading, onNoMaterials, onReady } = options;
         if (onLoading) onLoading("Memeriksa kesiapan latihan harian & bank soal...");
 
+        const urlParams = typeof window !== 'undefined' && window.location ? new URLSearchParams(window.location.search) : new URLSearchParams();
+        const activeMode = normalizeGameMode(options.mode || urlParams.get('mode') || localStorage.getItem('cendekia_active_game_mode') || 'santai');
+        const targetCount = gameKey === 'kuis_pintar'
+            ? 15
+            : (gameKey === 'sambung_cerita'
+                ? 3
+                : (gameKey === 'perbaiki_kalimat' && IS_MEM_5K ? getDynamicPerbaikiCount() : 10));
+
         try {
-            // 1. Baca mode aktif
-            const urlParams = typeof window !== 'undefined' && window.location ? new URLSearchParams(window.location.search) : new URLSearchParams();
-            const activeMode = normalizeGameMode(options.mode || urlParams.get('mode') || localStorage.getItem('cendekia_active_game_mode') || 'santai');
-            const targetCount = gameKey === 'kuis_pintar' ? 15 : (gameKey === 'sambung_cerita' ? 3 : 10);
-            const todayKey = getTodayDateKeyWIB();
+            // 1. Pastikan bank soal dasar/seed siap
+            await ensureSeedBankLoaded();
 
             // 2. Cek apakah ada draft hari ini untuk mode game ini (Resume Draft Pengerjaan)
             const draft = getGameDraft(gameKey, activeMode);
-            if (draft && draft.questions && draft.questions.length > 0) {
-                if (onReady) onReady(draft.questions, { mode: activeMode, isDraft: true, draftData: draft });
-                return;
-            }
-
-            // 3. Cek apakah Pool Harian Hari Ini sudah ada (Sudah pernah digenerate oleh User Pertama hari ini)
-            const poolRes = await getDailyPool();
-            if (poolRes.active && poolRes.data && poolRes.data.questions) {
-                const poolQuestions = poolRes.data.questions[gameKey];
-                if (Array.isArray(poolQuestions) && poolQuestions.length > 0) {
-                    addToQuestionBank(gameKey, poolQuestions);
-                    const selected = selectQuestionsFromBank(gameKey, targetCount, activeMode);
-                    if (onReady) onReady(selected, { mode: activeMode, source: 'daily_pool', poolMeta: poolRes.data });
+            if (draft && Array.isArray(draft.questions) && draft.questions.length > 0) {
+                const cleanDraftQs = draft.questions
+                    .map(q => sanitizeQuestionItem(gameKey, q))
+                    .filter(q => isValidQuestionForGame(gameKey, q));
+                if (cleanDraftQs.length > 0) {
+                    if (onReady) onReady(cleanDraftQs, { mode: activeMode, isDraft: true, draftData: draft });
                     return;
                 }
             }
 
-            // 4. JIKA BELUM ADA POOL HARI INI -> USER PERTAMA HARI INI (FIRST USER OF THE DAY)
             const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
 
+            // 3. Sinkronkan Bank Soal bersama dari Firestore (hasil cron / batch admin) + Pool Harian
             if (isOnline) {
-                if (onLoading) onLoading("Mengecek ketersediaan bahan ajar kurikulum dari Admin...");
+                await Promise.allSettled([
+                    loadRemoteQuestionBank(gameKey),
+                    (async () => {
+                        const poolRes = await getDailyPool();
+                        if (poolRes.active && poolRes.data && poolRes.data.questions) {
+                            const poolQuestions = poolRes.data.questions[gameKey];
+                            if (Array.isArray(poolQuestions) && poolQuestions.length > 0) {
+                                addToQuestionBank(gameKey, poolQuestions);
+                            }
+                        }
+                        return poolRes;
+                    })()
+                ]);
+            }
+
+            const poolRes = await getDailyPool();
+            const statsBefore = getQuestionSelectionStats(gameKey, activeMode);
+
+            // 4. Jika Bank Soal belum mencukupi & belum ada pool hari ini -> rakit dari materi Admin terlebih dahulu
+            if (isOnline && statsBefore.unserved < targetCount && !poolRes.active) {
+                if (onLoading) onLoading("Mengecek bahan ajar kurikulum untuk memperbarui Bank Soal...");
                 let materials = [];
                 try {
                     materials = await getAllMaterials();
@@ -4980,34 +5280,34 @@ const CendekiaApp = (function () {
                     const primaryMat = materials.find(m => m.isPrimaryActive) || materials[0];
                     const matTitle = primaryMat?.title || 'Kurikulum Literasi';
                     if (onLoading) {
-                        onLoading(`Menyiapkan Bank Soal Hari Ini... AI sedang meracik variasi soal dari materi "${matTitle}"...`);
+                        onLoading(`Menyiapkan variasi Bank Soal baru dari materi "${matTitle}"...`);
                     }
-
                     try {
                         const newPool = await generateDailyPoolFromMaterials(materials);
                         const poolGameData = newPool.questions && newPool.questions[gameKey];
-
                         if (poolGameData && Array.isArray(poolGameData) && poolGameData.length > 0) {
                             addToQuestionBank(gameKey, poolGameData);
-                            const finalSelected = selectQuestionsFromBank(gameKey, targetCount, activeMode);
-                            if (onReady) onReady(finalSelected, { mode: activeMode, source: 'ai_daily_generated', poolMeta: newPool });
-                            return;
                         }
                     } catch (genErr) {
-                        console.warn('[Cendekia Central] AI generate harian terkendala, beralih ke Bank Soal offline:', genErr);
+                        console.warn('[Cendekia Central] AI generate harian terkendala, memakai Bank Soal cadangan:', genErr);
                     }
                 }
             }
 
-            // 5. MODE OFFLINE ATAU FALLBACK CADANGAN BANK SOAL
-            // Jika siswa offline atau AI sedang sibuk/penuh, muat bank soal lokal yang telah tercache
-            const fallbackBank = getQuestionBank(gameKey);
-            if (fallbackBank && fallbackBank.length > 0) {
-                const fallbackSelected = selectQuestionsFromBank(gameKey, targetCount, activeMode);
+            // 5. Seleksi soal non-repetitif ("belum" diprioritaskan di atas "sudah", jendela 500/1000)
+            const selected = selectQuestionsFromBank(gameKey, targetCount, activeMode);
+            if (selected && selected.length > 0) {
+                // Tambah stok secara diam-diam di latar belakang jika stok belum tersaji mulai menipis
+                const afterStats = getQuestionSelectionStats(gameKey, activeMode);
+                if (isOnline && (afterStats.unserved < Math.max(targetCount * 2, 25) || afterStats.total < BANK_CYCLE_LIMIT)) {
+                    setTimeout(() => { maybeReplenishBankFromMaterials(gameKey).catch(() => {}); }, 400);
+                }
                 if (onReady) {
-                    onReady(fallbackSelected, {
+                    onReady(selected, {
                         mode: activeMode,
-                        source: isOnline ? 'fallback_bank' : 'offline_bank',
+                        source: poolRes.active ? 'daily_pool_bank' : (isOnline ? 'bank_soal' : 'offline_bank'),
+                        poolMeta: poolRes.data || null,
+                        bankStats: afterStats,
                         isOffline: !isOnline
                     });
                 }
@@ -5019,9 +5319,9 @@ const CendekiaApp = (function () {
             }
         } catch (err) {
             console.error('[Cendekia Central] Error ensureDailyGame:', err);
-            const fallbackSelected = selectQuestionsFromBank(gameKey, gameKey === 'kuis_pintar' ? 15 : 10, 'santai');
+            const fallbackSelected = selectQuestionsFromBank(gameKey, targetCount, activeMode || 'santai');
             if (fallbackSelected && fallbackSelected.length > 0 && onReady) {
-                onReady(fallbackSelected, { mode: 'santai', source: 'default_bank' });
+                onReady(fallbackSelected, { mode: activeMode || 'santai', source: 'default_bank' });
             } else if (onNoMaterials) {
                 onNoMaterials("Terjadi kendala saat memuat latihan harian: " + err.message);
             }
@@ -5226,9 +5526,15 @@ function formatTimeRemaining(ms) {
         askMentorAI,
         getQuestionBank,
         addToQuestionBank,
+        loadRemoteQuestionBank,
+        getQuestionSelectionStats,
+        maybeReplenishBankFromMaterials,
+        ensureSeedBankLoaded,
         getServedQuestionHistory,
         markQuestionsServed,
         selectQuestionsFromBank,
+        getDynamicPerbaikiCount,
+        BANK_CYCLE_LIMIT,
         getTodayEarnedXP,
         getUnfinishedGames,
         showFloatingXP,

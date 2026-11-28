@@ -430,14 +430,24 @@
                 const amt = (tx.amount || 0).toLocaleString('id-ID');
                 const dt = tx.date || (tx.timestamp ? new Date(tx.timestamp).toLocaleDateString('id-ID') : 'Terbaru');
                 const method = tx.paymentMethod || 'QRIS Digital Otomatis';
+                const rawSt = String(tx.status || 'LUNAS').toUpperCase();
+                const isPaid = rawSt.includes('LUNAS') || rawSt === 'PAID' || rawSt === 'SUCCESS';
+                const isPending = rawSt.includes('PENDING') || rawSt.includes('MENUNGGU') || rawSt === 'WAITING';
+                const isCancelled = rawSt.includes('BATAL') || rawSt === 'CANCELLED' || rawSt === 'CANCELED';
+                const badgeStyle = isPaid
+                    ? 'background:#dcfce7; color:#15803d;'
+                    : isPending
+                        ? 'background:#fef3c7; color:#b45309;'
+                        : 'background:#fee2e2; color:#dc2626;';
+                const badgeIcon = isPaid ? 'check-circle' : (isPending ? 'clock' : 'x-circle');
                 const kwitansiUrl = `/mem-free/kuitansi.html?invoice=${encodeURIComponent(invoice)}&name=${encodeURIComponent(tx.userName || user.name || '')}&email=${encodeURIComponent(tx.userEmail || user.email || '')}&paket=${encodeURIComponent(tx.packageId || '5k')}&amount=${tx.amount || 0}&unique=${tx.uniqueCode || 0}&returnUrl=${encodeURIComponent('/mem-free/profil.html')}`;
 
                 html += `
                     <div style="background:white; border-radius:var(--radius-sm); padding:12px; border:1px solid var(--border-soft); box-shadow:var(--shadow-sm);">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                             <strong style="font-size:0.74rem; color:var(--primary); font-family:monospace;">#${invoice}</strong>
-                            <span style="font-size:0.62rem; font-weight:800; background:#dcfce7; color:#15803d; padding:2px 8px; border-radius:var(--radius-full); display:inline-flex; align-items:center; gap:3px;">
-                                <i data-lucide="check-circle" style="width:11px; height:11px;"></i> ${tx.status || 'LUNAS'}
+                            <span style="font-size:0.62rem; font-weight:800; ${badgeStyle} padding:2px 8px; border-radius:var(--radius-full); display:inline-flex; align-items:center; gap:3px;">
+                                <i data-lucide="${badgeIcon}" style="width:11px; height:11px;"></i> ${rawSt}
                             </span>
                         </div>
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -448,9 +458,10 @@
                             <strong style="font-size:0.86rem; color:var(--primary);">Rp ${amt}</strong>
                         </div>
                         <div style="display:flex; justify-content:flex-end; gap:6px; border-top:1px dashed var(--border-soft); padding-top:8px;">
-                            <a href="${kwitansiUrl}" style="font-size:0.68rem; font-weight:800; color:var(--secondary); text-decoration:none; display:inline-flex; align-items:center; gap:4px; background:#eff6ff; padding:4px 10px; border-radius:var(--radius-sm);">
-                                <i data-lucide="file-text" style="width:12px; height:12px;"></i> Lihat Kuitansi Resmi (PDF)
-                            </a>
+                            ${isPaid
+                                ? `<a href="${kwitansiUrl}" style="font-size:0.68rem; font-weight:800; color:var(--secondary); text-decoration:none; display:inline-flex; align-items:center; gap:4px; background:#eff6ff; padding:4px 10px; border-radius:var(--radius-sm);"><i data-lucide="file-text" style="width:12px; height:12px;"></i> Lihat Kuitansi Resmi (PDF)</a>`
+                                : `<a href="/mem-free/langganan.html" style="font-size:0.68rem; font-weight:800; color:${isPending ? '#b45309' : '#dc2626'}; text-decoration:none; display:inline-flex; align-items:center; gap:4px; background:${isPending ? '#fffbeb' : '#fef2f2'}; padding:4px 10px; border-radius:var(--radius-sm);"><i data-lucide="${isCancelled ? 'rotate-cw' : 'credit-card'}" style="width:12px; height:12px;"></i> ${isPending ? 'Lanjutkan / Cek Bayar' : 'Buat Tagihan Baru'}</a>`
+                            }
                         </div>
                     </div>
                 `;

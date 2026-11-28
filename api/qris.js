@@ -60,6 +60,39 @@ async function gwStatus(paymentId) {
   return { status: d.status, paid: d.status === 'PAID', amount: Number(d.total_amount) };
 }
 
+function normalizePayStatus(raw) {
+  const s = String(raw || 'pending').toLowerCase().trim();
+  if (s === 'paid' || s === 'lunas' || s === 'success') return 'paid';
+  if (s === 'cancelled' || s === 'canceled' || s === 'dibatalkan') return 'cancelled';
+  if (s === 'expired' || s === 'kedaluwarsa') return 'expired';
+  if (s === 'failed' || s === 'gagal' || s === 'rejected') return 'failed';
+  return 'pending';
+}
+
+async function recordPaymentNotification(orderId, status, extra = {}) {
+  if (!db || !orderId) return;
+  try {
+    const cleanStatus = normalizePayStatus(status);
+    await db.doc('payment_notifications/' + orderId).set({
+      orderId,
+      status: cleanStatus,
+      packageName: extra.packageName || 'Pembayaran Cendekia',
+      userName: extra.userName || 'Siswa Cendekia',
+      userEmail: extra.userEmail || '',
+      userPhone: extra.userPhone || '',
+      uid: extra.uid || '',
+      amount: Number(extra.amount) || 0,
+      source: extra.source || 'qris',
+      reason: extra.reason || '',
+      readByAdmin: false,
+      createdAtMs: Date.now(),
+      updatedAt: FV ? FV.serverTimestamp() : new Date()
+    }, { merge: true });
+  } catch (err) {
+    console.warn('recordPaymentNotification warn:', err.message);
+  }
+}
+
 /* ===== util ===== */
 const readRaw = (req) => new Promise((ok, no) => { let b = ''; req.on('data', c => b += c); req.on('end', () => ok(b)); req.on('error', no); });
 
@@ -126,7 +159,16 @@ async function handleCreate(req, res, raw) {
     ? { pendingInvoice: rec, sem3_paymentStatus: 'waiting', sem3_pendingAmount: inv.amount, sem3_pendingStage: stage }
     : { pendingInvoice: rec, paymentStatus: 'waiting', pendingAmount: inv.amount });
 
-  res.json({ label, amount: inv.amount, qrImage: inv.qrImage, qrString: inv.qrString, expiresAtMs: inv.expiresAtMs });
+  await recordPaymentNotification(orderId, 'pending', {
+    packageName: label,
+    userName: user.name || 'Siswa Cendekia',
+    userEmail: user.email || '',
+    uid,
+    amount: inv.amount,
+    source: sem < 3 ? 'ujian' : 'sem3'
+  });
+
+  res.json({ ok: true, orderId, label, amount: inv.amount, qrImage: inv.qrImage, qrString: inv.qrString, expiresAtMs: inv.expiresAtMs });
 }
 
 /* ===== action: create-checkout (Untuk Form Checkout Siswa Baru / payment-checkout.html) ===== */
@@ -190,7 +232,15 @@ async function handleCreateCheckout(req, res, raw) {
 
   if (db) {
     try {
-      await db.doc('checkout_orders/' + orderId).set(record);
+      await db.doc('checkout_orders/' + orderId).set({ ...record, createdAtMs: Date.now() });
+      await recordPaymentNotification(orderId, 'pending', {
+        packageName,
+        userName,
+        userEmail,
+        userPhone,
+        amount: inv.amount,
+        source: 'checkout'
+      });
     } catch(err) {
       console.warn('Firestore write checkout_orders warning:', err.message);
     }
@@ -220,20 +270,64 @@ async function handleCheckCheckout(req, res, raw) {
 
   if (!orderId && !gatewayId) return res.status(400).json({ error: 'orderId atau gatewayId wajib' });
 
-  // 1. Cek langsung status transaksi ke Kaskuy Gateway jika gatewayId tersedia
-  if (gatewayId && process.env.KASKUY_API_KEY && !gatewayId.startsWith('SIM-')) {
+  let existingOrder = null;
+  if (db && orderId) {
     try {
-      const st = await gwStatus(gatewayId);
-      if (st.paid) {
+      const snap = await db.doc('checkout_orders/' + orderId).get();
+      if (snap.exists) {
+        existingOrder = snap.data();
+        const savedSt = normalizePayStatus(existingOrder.status);
+        if (savedSt === 'paid') return res.json({ paid: true, status: 'PAID', amount: existingOrder.amount });
+        if (savedSt === 'cancelled' || savedSt === 'expired' || savedSt === 'failed') {
+          return res.json({ paid: false, status: savedSt.toUpperCase(), amount: existingOrder.amount });
+        }
+      }
+    } catch (e) {}
+  }
+
+  // 1. Cek langsung status transaksi ke Kaskuy Gateway jika gatewayId tersedia
+  const gId = gatewayId || existingOrder?.gatewayId;
+  if (gId && process.env.KASKUY_API_KEY && !gId.startsWith('SIM-')) {
+    try {
+      const st = await gwStatus(gId);
+      const norm = normalizePayStatus(st.status);
+      if (st.paid || norm === 'paid') {
         if (db && orderId) {
           try {
             await db.doc('checkout_orders/' + orderId).update({
               status: 'paid',
               paidAt: FV ? FV.serverTimestamp() : new Date()
             });
+            await recordPaymentNotification(orderId, 'paid', {
+              packageName: existingOrder?.packageName,
+              userName: existingOrder?.userName,
+              userEmail: existingOrder?.userEmail,
+              userPhone: existingOrder?.userPhone,
+              amount: st.amount || existingOrder?.amount,
+              source: 'checkout'
+            });
           } catch(e) {}
         }
         return res.json({ paid: true, status: 'PAID', amount: st.amount });
+      }
+      if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
+        if (db && orderId) {
+          try {
+            await db.doc('checkout_orders/' + orderId).update({
+              status: norm,
+              updatedAt: FV ? FV.serverTimestamp() : new Date()
+            });
+            await recordPaymentNotification(orderId, norm, {
+              packageName: existingOrder?.packageName,
+              userName: existingOrder?.userName,
+              userEmail: existingOrder?.userEmail,
+              userPhone: existingOrder?.userPhone,
+              amount: existingOrder?.amount,
+              source: 'checkout'
+            });
+          } catch (e) {}
+        }
+        return res.json({ paid: false, status: norm.toUpperCase(), amount: st.amount });
       }
       return res.json({ paid: false, status: st.status || 'PENDING' });
     } catch(err) {
@@ -241,33 +335,113 @@ async function handleCheckCheckout(req, res, raw) {
     }
   }
 
-  // 2. Cek lewat Firestore checkout_orders
-  if (db && orderId) {
-    try {
-      const snap = await db.doc('checkout_orders/' + orderId).get();
-      if (snap.exists) {
-        const order = snap.data();
-        if (order.status === 'paid') return res.json({ paid: true, status: 'paid', amount: order.amount });
+  // 2. Cek kedaluwarsa lokal pada SIM invoice bila lewat expiresAtMs
+  if (existingOrder && existingOrder.expiresAtMs && Date.now() > Number(existingOrder.expiresAtMs)) {
+    if (db && orderId) {
+      try {
+        await db.doc('checkout_orders/' + orderId).update({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() });
+        await recordPaymentNotification(orderId, 'expired', {
+          packageName: existingOrder.packageName,
+          userName: existingOrder.userName,
+          userEmail: existingOrder.userEmail,
+          amount: existingOrder.amount,
+          source: 'checkout'
+        });
+      } catch (e) {}
+    }
+    return res.json({ paid: false, status: 'EXPIRED', amount: existingOrder.amount });
+  }
 
-        const gId = gatewayId || order.gatewayId;
-        if (gId && process.env.KASKUY_API_KEY && !gId.startsWith('SIM-')) {
-          const st = await gwStatus(gId);
-          if (st.paid) {
-            await db.doc('checkout_orders/' + orderId).update({
-              status: 'paid',
-              paidAt: FV ? FV.serverTimestamp() : new Date()
-            });
-            return res.json({ paid: true, status: 'PAID', amount: order.amount });
-          }
-          return res.json({ paid: false, status: st.status || 'PENDING' });
+  return res.json({ paid: false, status: 'PENDING' });
+}
+
+async function handleCancelCheckout(req, res, raw) {
+  const body = JSON.parse(raw || '{}');
+  const orderId = body.orderId;
+  const status = normalizePayStatus(body.status || 'cancelled');
+  const reason = body.reason || (status === 'expired' ? 'Waktu pembayaran habis' : 'Dibatalkan oleh pengguna');
+  if (!orderId) return res.status(400).json({ error: 'orderId wajib diisi' });
+
+  let orderMeta = {};
+  if (db) {
+    try {
+      const ref = db.doc('checkout_orders/' + orderId);
+      const snap = await ref.get();
+      if (snap.exists) {
+        orderMeta = snap.data() || {};
+        if (normalizePayStatus(orderMeta.status) === 'paid') {
+          return res.json({ ok: true, paid: true, status: 'PAID' });
         }
+        await ref.update({
+          status,
+          cancelReason: reason,
+          updatedAt: FV ? FV.serverTimestamp() : new Date()
+        });
+      } else {
+        await ref.set({
+          orderId,
+          status,
+          cancelReason: reason,
+          packageName: body.packageName || 'Paket Belajar',
+          userName: body.userName || 'Siswa',
+          userEmail: body.userEmail || '',
+          amount: Number(body.amount) || 0,
+          createdAtMs: Date.now(),
+          updatedAt: FV ? FV.serverTimestamp() : new Date()
+        }, { merge: true });
       }
-    } catch(e) {
-      console.warn('Check checkout firestore err:', e.message);
+      await recordPaymentNotification(orderId, status, {
+        packageName: orderMeta.packageName || body.packageName,
+        userName: orderMeta.userName || body.userName,
+        userEmail: orderMeta.userEmail || body.userEmail,
+        amount: orderMeta.amount || body.amount,
+        source: 'checkout',
+        reason
+      });
+    } catch (e) {
+      console.warn('Cancel checkout firestore warn:', e.message);
     }
   }
 
-  return res.json({ paid: false, status: 'pending' });
+  return res.json({ ok: true, paid: false, status: status.toUpperCase(), reason });
+}
+
+async function handleCancel(req, res, raw) {
+  if (!db) return res.status(500).json({ error: 'Database belum aktif' });
+  const token = (req.headers.authorization || '').replace('Bearer ', '');
+  const { uid } = await admin.auth().verifyIdToken(token);
+  const body = JSON.parse(raw || '{}');
+  const targetStatus = normalizePayStatus(body.status || 'cancelled');
+  const ref = db.doc('users/' + uid);
+  const user = (await ref.get()).data() || {};
+  const sem = parseInt(String(user.semester || 1).replace(/\D/g, '')) || 1;
+  const inv = user.pendingInvoice;
+  if (!inv || !inv.orderId) {
+    return res.json({ ok: true, status: targetStatus.toUpperCase() });
+  }
+
+  await db.doc('payments/' + inv.orderId).set({
+    status: targetStatus,
+    cancelReason: body.reason || 'Dibatalkan siswa',
+    updatedAt: FV.serverTimestamp()
+  }, { merge: true });
+
+  await ref.update(sem >= 3
+    ? { pendingInvoice: FV.delete(), sem3_paymentStatus: targetStatus, sem3_pendingAmount: 0, sem3_pendingStage: FV.delete() }
+    : { pendingInvoice: FV.delete(), paymentStatus: targetStatus, pendingAmount: 0 }
+  );
+
+  await recordPaymentNotification(inv.orderId, targetStatus, {
+    packageName: inv.label || 'Tagihan Administrasi',
+    userName: user.name || 'Siswa',
+    userEmail: user.email || '',
+    uid,
+    amount: inv.amount,
+    source: sem < 3 ? 'ujian' : 'sem3',
+    reason: body.reason || ''
+  });
+
+  return res.json({ ok: true, status: targetStatus.toUpperCase(), orderId: inv.orderId });
 }
 
 /* ===== settle: tandai lunas (idempoten, selalu konfirmasi ke gateway) ===== */
@@ -280,15 +454,26 @@ async function settle(orderId) {
     const cRef = db.doc('checkout_orders/' + orderId);
     const c = (await cRef.get()).data();
     if (c) {
-      if (c.status === 'paid') return { paid: true };
+      if (c.status === 'paid') return { paid: true, status: 'PAID' };
       if (c.gatewayId && process.env.KASKUY_API_KEY && !c.gatewayId.startsWith('SIM-')) {
         const st = await gwStatus(c.gatewayId);
-        if (st.paid) {
+        const normC = normalizePayStatus(st.status);
+        if (st.paid || normC === 'paid') {
           await cRef.update({ status: 'paid', paidAt: FV.serverTimestamp() });
-          return { paid: true };
+          await recordPaymentNotification(orderId, 'paid', {
+            packageName: c.packageName, userName: c.userName, userEmail: c.userEmail, userPhone: c.userPhone, amount: c.amount, source: 'checkout'
+          });
+          return { paid: true, status: 'PAID' };
+        }
+        if (normC === 'expired' || normC === 'failed' || normC === 'cancelled') {
+          await cRef.update({ status: normC, updatedAt: FV.serverTimestamp() });
+          await recordPaymentNotification(orderId, normC, {
+            packageName: c.packageName, userName: c.userName, userEmail: c.userEmail, amount: c.amount, source: 'checkout'
+          });
+          return { paid: false, status: normC.toUpperCase() };
         }
       }
-      return { paid: false };
+      return { paid: false, status: (c.status || 'pending').toUpperCase() };
     }
     return { error: 'order tidak dikenal', code: 404 };
   }
@@ -296,6 +481,22 @@ async function settle(orderId) {
   if (p.status === 'paid') return { paid: true };
 
   const st = await gwStatus(p.gatewayId);
+  const normStatus = normalizePayStatus(st.status);
+  if (normStatus === 'expired' || normStatus === 'failed' || normStatus === 'cancelled') {
+    await pRef.set({ status: normStatus, updatedAt: FV.serverTimestamp() }, { merge: true });
+    await db.doc('users/' + p.uid).update({
+      pendingInvoice: FV.delete(),
+      paymentStatus: normStatus,
+      sem3_paymentStatus: normStatus
+    }).catch(() => {});
+    await recordPaymentNotification(orderId, normStatus, {
+      packageName: p.label || 'Tagihan Siswa',
+      uid: p.uid,
+      amount: p.amount,
+      source: p.stage || 'qris'
+    });
+    return { paid: false, status: normStatus.toUpperCase() };
+  }
   if (!st.paid || (Number.isFinite(st.amount) && st.amount !== p.amount)) return { paid: false, status: st.status };
 
   await db.runTransaction(async (t) => {
@@ -320,7 +521,13 @@ async function settle(orderId) {
     t.update(pRef, { status: 'paid', paidAt: FV.serverTimestamp() });
     t.update(uRef, upd);
   });
-  return { paid: true };
+  await recordPaymentNotification(orderId, 'paid', {
+    packageName: p.label || 'Tagihan Siswa',
+    uid: p.uid,
+    amount: p.amount,
+    source: p.stage || 'qris'
+  });
+  return { paid: true, status: 'PAID' };
 }
 
 /* ===== action: webhook (dipanggil Kaskuy) ===== */
@@ -372,8 +579,10 @@ export default async function handler(req, res) {
     const action = new URL(req.url, 'http://x').searchParams.get('action');
     if (action === 'create') return await handleCreate(req, res, raw);
     if (action === 'check') return await handleCheck(req, res);
+    if (action === 'cancel') return await handleCancel(req, res, raw);
     if (action === 'create-checkout') return await handleCreateCheckout(req, res, raw);
     if (action === 'check-checkout') return await handleCheckCheckout(req, res, raw);
+    if (action === 'cancel-checkout') return await handleCancelCheckout(req, res, raw);
     if (action === 'webhook') return await handleWebhook(req, res, raw);
     res.status(400).json({ error: 'action tidak dikenal' });
   } catch (e) {

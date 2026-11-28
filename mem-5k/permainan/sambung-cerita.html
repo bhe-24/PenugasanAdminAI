@@ -73,8 +73,9 @@
                 </div>
 
                 <button type="button" id="btnSubmitStoryRound" class="btn-primary-challenge" style="width:100%; background:linear-gradient(135deg, #db2777, #9d174d);" onclick="submitStoryRound()">
-                    <i data-lucide="send" style="width:15px; height:15px;"></i> Simpan &amp; Lanjut Babak Berikutnya
+                    <i data-lucide="sparkles" style="width:15px; height:15px;"></i> Kirim &amp; Nilai Langsung dengan AI
                 </button>
+                <div id="storyReviewPanel" style="display:none; margin-top:14px; background:#fdf2f8; border:1.5px solid #f9a8d4; border-radius:12px; padding:14px;"></div>
             </div>
 
             <div class="app-footer-copyright">
@@ -136,7 +137,16 @@
         function loadPrompt() {
             isSubmittingRound = false;
             const submitBtn = document.getElementById('btnSubmitStoryRound');
-            if (submitBtn) { submitBtn.disabled = false; submitBtn.style.opacity = '1'; }
+            const editor = document.getElementById('storyContinuation');
+            const reviewPanel = document.getElementById('storyReviewPanel');
+            if (editor) { editor.readOnly = false; editor.style.opacity = '1'; }
+            if (submitBtn) {
+                submitBtn.style.display = 'flex';
+                submitBtn.disabled = false;
+                submitBtn.style.opacity = '1';
+                submitBtn.innerHTML = '<i data-lucide="sparkles" style="width:15px; height:15px;"></i> Kirim &amp; Nilai Langsung dengan AI';
+            }
+            if (reviewPanel) { reviewPanel.style.display = 'none'; reviewPanel.innerHTML = ''; }
             if (bIndex >= prompts.length) { finishGameRound(); return; }
             const cur = prompts[bIndex];
             document.getElementById('bIdx').textContent = bIndex + 1;
@@ -154,10 +164,15 @@
             document.getElementById('wordCountSpan').textContent = count;
         }
 
-        function submitStoryRound() {
-            if (isSubmittingRound) return; // ANTI-CHEAT LOCK: Cegah klik berulang
+        function escHtml(s) {
+            return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
 
-            const txt = (document.getElementById('storyContinuation').value || '').trim();
+        async function submitStoryRound() {
+            if (isSubmittingRound) return;
+
+            const editor = document.getElementById('storyContinuation');
+            const txt = (editor?.value || '').trim();
             const words = txt ? txt.split(/\s+/).length : 0;
             if (words < 15) {
                 alert('Tuliskan lanjutan cerita minimal 15 kata agar alur berkembang dengan baik!');
@@ -165,31 +180,117 @@
             }
 
             isSubmittingRound = true;
+            if (editor) { editor.readOnly = true; editor.style.opacity = '0.85'; }
             const submitBtn = document.getElementById('btnSubmitStoryRound');
-            if (submitBtn) { submitBtn.disabled = true; submitBtn.style.opacity = '0.6'; }
+            if (submitBtn) {
+                submitBtn.disabled = true;
+                submitBtn.style.opacity = '0.85';
+                submitBtn.innerHTML = '<i data-lucide="loader" style="width:15px; height:15px; animation:spin 1s linear infinite;"></i> AI Kurator sedang menelaah ceritamu...';
+                if (window.lucide) lucide.createIcons();
+            }
 
             const cur = prompts[bIndex];
-            const evalRes = CendekiaApp.analyzeWritingSystem(txt, 'cerpen');
+            const evalFallback = CendekiaApp.analyzeWritingSystem(txt, 'cerpen');
+            const activeUser = CendekiaApp.getUser ? CendekiaApp.getUser() : { name: 'Siswa Cendekia' };
+
+            let aiRes = {
+                score: evalFallback?.scores?.overall || 82,
+                praise: 'Ide lanjutanmu terhubung baik dengan atmosfer paragraf pemantik.',
+                review: 'Alur narasimu cukup runtut dan mampu menjaga emosi tokoh. Perhatikan variasi diksi serta ketepatan ejaan EYD V.',
+                suggestion: (evalFallback?.recommendations && evalFallback.recommendations[0]) || 'Tambahkan detail latar sensorik pada paragraf berikutnya.',
+                correctedSample: ''
+            };
+
+            try {
+                const resp = await fetch('/api/central', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        action: 'review-sambung-cerita',
+                        opener: cur.opener || cur.prompt || '',
+                        guide: cur.guide || '',
+                        continuation: txt,
+                        babak: bIndex + 1,
+                        mode: currentMode,
+                        studentName: activeUser?.name || 'Siswa Cendekia'
+                    })
+                });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    if (data && (data.review || data.praise)) {
+                        aiRes = {
+                            score: data.score || aiRes.score,
+                            praise: data.praise || aiRes.praise,
+                            review: data.review || aiRes.review,
+                            suggestion: data.suggestion || aiRes.suggestion,
+                            correctedSample: data.correctedSample || ''
+                        };
+                    }
+                }
+            } catch (err) {
+                console.warn('[Sambung Cerita AI Review fallback]:', err?.message || err);
+            }
+
             score += 30;
             document.getElementById('gameScore').textContent = score;
-            CendekiaApp.addXP(30, `Sambung Cerita Babak ${bIndex + 1}`);
+            CendekiaApp.addXP(30, `Review AI Sambung Cerita Babak ${bIndex + 1}`);
 
             playedRecords.push({
                 q: `Pemantik Babak ${bIndex + 1}: "${cur.opener || ''}"`,
                 isCorrect: true,
                 selectedText: txt,
-                correctText: `Skor Estetika Narasi: ${evalRes.scores.overall}/100 (${words} kata)`,
-                exp: (evalRes.recommendations || []).join(' ')
+                correctText: `Skor AI Kurator: ${aiRes.score}/100 (${words} kata)`,
+                exp: `${aiRes.praise} ${aiRes.review} Saran: ${aiRes.suggestion}`
             });
 
-            bIndex++;
             CendekiaApp.saveGameDraft('sambung_cerita', {
                 questions: prompts,
-                currentIndex: bIndex,
+                currentIndex: bIndex + 1,
                 score,
                 playedRecords,
                 mode: currentMode
             });
+
+            if (submitBtn) submitBtn.style.display = 'none';
+            const reviewPanel = document.getElementById('storyReviewPanel');
+            const isLast = bIndex + 1 >= prompts.length;
+            if (reviewPanel) {
+                reviewPanel.style.display = 'block';
+                reviewPanel.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <strong style="font-size:0.86rem; color:#9d174d; display:flex; align-items:center; gap:6px;">
+                            <i data-lucide="sparkles" style="width:16px; height:16px; color:#db2777;"></i> Hasil Review AI Kurator (Babak ${bIndex + 1})
+                        </strong>
+                        <span style="background:#db2777; color:#ffffff; padding:3px 10px; border-radius:999px; font-size:0.72rem; font-weight:800;">Skor ${aiRes.score}/100</span>
+                    </div>
+                    <div style="background:#ffffff; border:1px solid #fbcfe8; border-radius:8px; padding:10px; margin-bottom:8px; font-size:0.76rem; color:#1e293b; line-height:1.5;">
+                        <div style="color:#047857; font-weight:700; margin-bottom:4px;">✓ Kekuatan Tulisan:</div>
+                        <div>${escHtml(aiRes.praise)}</div>
+                    </div>
+                    <div style="background:#ffffff; border:1px solid #fbcfe8; border-radius:8px; padding:10px; margin-bottom:8px; font-size:0.76rem; color:#334155; line-height:1.5;">
+                        <div style="color:#9d174d; font-weight:700; margin-bottom:4px;">📝 Evaluasi Alur, Diksi &amp; EYD V:</div>
+                        <div>${escHtml(aiRes.review)}</div>
+                    </div>
+                    <div style="background:#fffbeb; border:1px solid #fde68a; border-radius:8px; padding:9px 10px; margin-bottom:${aiRes.correctedSample ? '8px' : '12px'}; font-size:0.74rem; color:#92400e; line-height:1.45;">
+                        <b>💡 Saran Penguatan:</b> ${escHtml(aiRes.suggestion)}
+                    </div>
+                    ${aiRes.correctedSample ? `
+                        <div style="background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:9px 10px; margin-bottom:12px; font-size:0.74rem; color:#166534; line-height:1.45;">
+                            <b>✨ Contoh Polesan Diksi:</b> "${escHtml(aiRes.correctedSample)}"
+                        </div>
+                    ` : ''}
+                    <button type="button" id="btnAdvanceStoryRound" onclick="advanceStoryRound()" class="btn-primary-challenge" style="width:100%; background:#059669; padding:10px;">
+                        ${isLast ? 'Selesaikan &amp; Lihat Hasil Akhir &rarr;' : `Lanjut ke Babak ${bIndex + 2} &rarr;`}
+                    </button>
+                `;
+                if (window.lucide) lucide.createIcons();
+            } else {
+                advanceStoryRound();
+            }
+        }
+
+        function advanceStoryRound() {
+            bIndex++;
             loadPrompt();
         }
 

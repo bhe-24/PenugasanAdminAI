@@ -469,6 +469,10 @@
                     <i class="fa-solid fa-rotate"></i> Cek Status Pembayaran
                 </button>
 
+                <button type="button" id="btnCancelPayment" onclick="cancelCheckoutPayment()" style="width:100%; padding:10px; border-radius:var(--radius-full); background:#fef2f2; color:#dc2626; border:1.5px solid #fecaca; font-weight:700; font-size:0.78rem; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; margin-bottom:8px;">
+                    <i class="fa-solid fa-ban"></i> Batalkan Tagihan Pembayaran
+                </button>
+
                 <div class="link-cancel">
                     <a href="/checkout.html"><i class="fa-solid fa-arrow-left"></i> Kembali ke Form Checkout</a>
                 </div>
@@ -539,6 +543,7 @@
         </div>
     </div>
 
+    <script src="/js/notifikasi.js"></script>
     <script>
         // Tangkap data transaksi dari URL parameter atau localStorage
         const params = new URLSearchParams(window.location.search);
@@ -591,8 +596,85 @@
         let isPaymentDone = false;
         let currentGatewayId = "";
 
+        function upsertCheckoutTxHistory(statusLabel) {
+            try {
+                const list = JSON.parse(localStorage.getItem('cendekia_user_transactions') || '[]');
+                const entry = {
+                    id: invoiceNo,
+                    invoiceNo: invoiceNo,
+                    orderId: invoiceNo,
+                    gatewayId: currentGatewayId || '',
+                    packageId: packageId,
+                    packageName: packageName,
+                    basePrice: basePrice,
+                    uniqueCode: uniqueCode,
+                    amount: totalAmount,
+                    status: statusLabel,
+                    paymentMethod: 'QRIS Digital Otomatis (Kaskuy)',
+                    date: new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }),
+                    timestamp: new Date().toISOString(),
+                    userName: userName,
+                    userEmail: userEmail
+                };
+                const filtered = Array.isArray(list) ? list.filter(x => (x.invoiceNo || x.orderId) !== invoiceNo) : [];
+                filtered.unshift(entry);
+                localStorage.setItem('cendekia_user_transactions', JSON.stringify(filtered.slice(0, 50)));
+            } catch (e) {}
+        }
+
+        function updateCheckoutStatusBadge(statusKey, labelText) {
+            const badge = document.getElementById('badgeStatus');
+            if (!badge) return;
+            if (statusKey === 'paid') {
+                badge.className = 'badge-status badge-paid';
+                badge.style.background = '#dcfce7';
+                badge.style.color = '#15803d';
+                badge.innerHTML = '<i class="fa-solid fa-circle-check"></i> ' + (labelText || 'LUNAS');
+            } else if (statusKey === 'pending') {
+                badge.className = 'badge-status';
+                badge.style.background = '#fef3c7';
+                badge.style.color = '#b45309';
+                badge.innerHTML = '<i class="fa-solid fa-clock"></i> ' + (labelText || 'MENUNGGU BAYAR');
+            } else {
+                badge.className = 'badge-status';
+                badge.style.background = '#fee2e2';
+                badge.style.color = '#dc2626';
+                badge.innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> ' + (labelText || statusKey.toUpperCase());
+            }
+        }
+
+        function notifyPaymentEvent(statusKey, customMsg) {
+            try {
+                if (window.CendekiaNotifikasi && typeof window.CendekiaNotifikasi.notifPembayaran === 'function') {
+                    window.CendekiaNotifikasi.notifPembayaran({
+                        status: statusKey,
+                        packageName: packageName,
+                        amount: totalAmount,
+                        invoiceNo: invoiceNo,
+                        message: customMsg || '',
+                        urlTujuan: window.location.pathname + window.location.search
+                    });
+                }
+            } catch (e) {}
+        }
+
         // Inisialisasi QRIS dan Hubungkan ke Gateway
         async function initPayment() {
+            if (packageId === '10k' || packageId === '15k' || packageId === 'pro') {
+                isPaymentDone = true;
+                updateCheckoutStatusBadge('failed', 'PAKET TERKUNCI');
+                if (window.CendekiaNotifikasi && typeof window.CendekiaNotifikasi.showLockedTierWarning === 'function') {
+                    window.CendekiaNotifikasi.showLockedTierWarning(packageName);
+                } else {
+                    alert(packageName + ' belum dapat diakses. Saat ini hanya tersedia Member Free dan Member 5K.');
+                    window.location.replace('/checkout.html?paket=5k');
+                }
+                return;
+            }
+
+            updateCheckoutStatusBadge('pending', 'MENUNGGU PEMBAYARAN');
+            upsertCheckoutTxHistory('PENDING');
+
             let qrString = null;
             let qrImage = null;
 
@@ -621,6 +703,8 @@
                 console.warn('Gateway create-checkout fetch warning (fallback to local QRIS):', err);
             }
 
+            notifyPaymentEvent('pending', `Tagihan ${packageName} Rp ${totalAmount.toLocaleString('id-ID')} (${invoiceNo}) siap dibayar melalui QRIS.`);
+
             // Jika gateway tidak memberikan qrString, buat QRIS dinamis berstandar nasional
             if (!qrString && !qrImage) {
                 qrString = `00020101021226670016ID.CO.QRIS.WWW01189360099800000000000215CA${Date.now().toString().slice(-8)}52045812530336054${totalAmount.toString().length < 10 ? '0' + totalAmount.toString().length : totalAmount.toString().length}${totalAmount}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG61055625262190115${invoiceNo.replace(/[^a-zA-Z0-9]/g, '')}6304ABCD`;
@@ -646,8 +730,41 @@
                 });
             }
 
-            // Mulai polling verifikasi ke gateway setiap 10 detik
+            // Mulai polling verifikasi ke gateway setiap 8 detik
             startPollingStatus();
+        }
+
+        function handleTerminalFailureStatus(statusRaw, reasonText) {
+            if (isPaymentDone) return;
+            isPaymentDone = true;
+            if (pollInterval) clearInterval(pollInterval);
+            if (timerInterval) clearInterval(timerInterval);
+            const norm = String(statusRaw || 'failed').toLowerCase();
+            const label = norm === 'cancelled' ? 'DIBATALKAN' : (norm === 'expired' ? 'KEDALUWARSA' : 'GAGAL');
+            updateCheckoutStatusBadge(norm, label);
+            upsertCheckoutTxHistory(label);
+            localStorage.setItem('checkout_payment_status', norm);
+            notifyPaymentEvent(norm, reasonText);
+
+            const infoTitle = document.getElementById('infoTitle');
+            const infoMsg = document.getElementById('infoMsg');
+            if (infoTitle) infoTitle.textContent = norm === 'cancelled' ? 'Pembayaran Dibatalkan' : (norm === 'expired' ? 'Batas Waktu QRIS Habis' : 'Pembayaran Gagal');
+            if (infoMsg) infoMsg.innerHTML = (reasonText || `Transaksi ${invoiceNo} berstatus <b>${label}</b>.`) + `<br><br><a href="/checkout.html?status=${encodeURIComponent(norm)}&invoice=${encodeURIComponent(invoiceNo)}&paket=${encodeURIComponent(packageId)}&amount=${totalAmount}" style="display:inline-block; background:#0284c7; color:#fff; padding:8px 14px; border-radius:999px; text-decoration:none; font-weight:700;">Kembali ke Halaman Checkout</a>`;
+            document.getElementById('modalCustomInfo').style.display = 'flex';
+        }
+
+        async function cancelCheckoutPayment() {
+            if (isPaymentDone) return;
+            const btnCancel = document.getElementById('btnCancelPayment');
+            if (btnCancel) { btnCancel.disabled = true; btnCancel.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> Membatalkan Tagihan...'; }
+            try {
+                await fetch('/api/qris?action=cancel-checkout', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderId: invoiceNo, status: 'cancelled', packageName, userName, userEmail, amount: totalAmount, reason: 'Dibatalkan oleh pengguna di halaman QRIS' })
+                });
+            } catch (e) {}
+            handleTerminalFailureStatus('cancelled', `Tagihan ${packageName} (${invoiceNo}) sebesar Rp ${totalAmount.toLocaleString('id-ID')} telah dibatalkan.`);
         }
 
         // Hitung Mundur Timer (15 menit)
@@ -657,12 +774,18 @@
             secondsLeft--;
             if (secondsLeft <= 0) {
                 clearInterval(timerInterval);
-                timerTextEl.textContent = 'Kedaluwarsa';
+                if (timerTextEl) timerTextEl.textContent = 'Kedaluwarsa';
+                fetch('/api/qris?action=cancel-checkout', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderId: invoiceNo, status: 'expired', packageName, userName, userEmail, amount: totalAmount, reason: 'Batas waktu 15 menit QRIS berakhir' })
+                }).catch(() => {});
+                handleTerminalFailureStatus('expired', `Waktu pembayaran QRIS untuk ${invoiceNo} telah kedaluwarsa. Silakan buat tagihan baru di Checkout.`);
                 return;
             }
             const m = Math.floor(secondsLeft / 60);
             const s = secondsLeft % 60;
-            timerTextEl.textContent = `${m}:${s < 10 ? '0' : ''}${s}`;
+            if (timerTextEl) timerTextEl.textContent = `${m}:${s < 10 ? '0' : ''}${s}`;
         }, 1000);
 
         // Polling ke Gateway QRIS (cadangan webhook seperti di payment.html)
@@ -678,12 +801,15 @@
                     });
                     if (r.ok) {
                         const d = await r.json();
-                        if (d.paid) {
+                        const st = String(d.status || '').toUpperCase();
+                        if (d.paid || st === 'PAID') {
                             handleSuccessVerification();
+                        } else if (st === 'CANCELLED' || st === 'EXPIRED' || st === 'FAILED') {
+                            handleTerminalFailureStatus(st.toLowerCase(), `Status transaksi berubah menjadi ${st}.`);
                         }
                     }
                 } catch(e) {}
-            }, 10000);
+            }, 8000);
         }
 
         async function checkPaymentStatusManual() {
@@ -699,17 +825,24 @@
                 btnCheck.disabled = true;
             }
 
+            let latestStatus = 'PENDING';
             try {
                 const r = await fetch('/api/qris?action=check-checkout', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ orderId: invoiceNo })
+                    body: JSON.stringify({ orderId: invoiceNo, gatewayId: currentGatewayId })
                 });
                 if (r.ok) {
                     const d = await r.json();
-                    if (d.paid) {
+                    latestStatus = String(d.status || 'PENDING').toUpperCase();
+                    if (d.paid || latestStatus === 'PAID') {
                         if (btnCheck) { btnCheck.innerHTML = origHtml; btnCheck.disabled = false; }
                         handleSuccessVerification();
+                        return;
+                    }
+                    if (latestStatus === 'CANCELLED' || latestStatus === 'EXPIRED' || latestStatus === 'FAILED') {
+                        if (btnCheck) { btnCheck.innerHTML = origHtml; btnCheck.disabled = false; }
+                        handleTerminalFailureStatus(latestStatus.toLowerCase(), `Status gateway: ${latestStatus}.`);
                         return;
                     }
                 }
@@ -723,7 +856,7 @@
             }
 
             // Modal info mutasi belum terdeteksi (tanpa simulasi)
-            document.getElementById('infoTitle').textContent = 'Pengecekan Gateway QRIS';
+            document.getElementById('infoTitle').textContent = 'Status: ' + latestStatus;
             document.getElementById('infoMsg').textContent = 'Sistem belum mendeteksi mutasi masuk untuk nominal tepat Rp ' + totalAmount.toLocaleString('id-ID') + ' (Kode Unik: ' + uniqueCode + '). Pastikan Anda telah menyelesaikan pembayaran pada aplikasi perbankan atau e-wallet Anda.';
             document.getElementById('modalCustomInfo').style.display = 'flex';
         }
@@ -738,10 +871,10 @@
             if (pollInterval) clearInterval(pollInterval);
             if (timerInterval) clearInterval(timerInterval);
 
-            // Update badge status
-            const badge = document.getElementById('badgeStatus');
-            badge.className = 'badge-status badge-paid';
-            badge.innerHTML = '<i class="fa-solid fa-circle-check"></i> LUNAS';
+            // Update badge status & riwayat transaksi + notifikasi resmi
+            updateCheckoutStatusBadge('paid', 'LUNAS');
+            upsertCheckoutTxHistory('LUNAS');
+            notifyPaymentEvent('paid', `Pembayaran ${packageName} sebesar Rp ${totalAmount.toLocaleString('id-ID')} (${invoiceNo}) telah LUNAS terverifikasi.`);
 
             // Simpan status sukses di localStorage lengkap dengan kode unik
             const confirmedUser = {

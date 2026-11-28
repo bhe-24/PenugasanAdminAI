@@ -10,6 +10,20 @@ const CendekiaApp = (function () {
     const IS_MEM_10K = typeof window !== 'undefined' && window.location && window.location.pathname.startsWith('/mem-10k');
     const IS_MEM_5K = IS_MEM_10K;
     const PORTAL_PREFIX = '/mem-10k';
+
+    // Proteksi Keras: Portal Member 10K - Member Pro Belum Dapat Diakses
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+        const showHard10kLock = () => {
+            if (document.getElementById('cendekia-locked-tier-modal')) return;
+            const wrap = document.createElement('div');
+            wrap.id = 'cendekia-locked-tier-modal';
+            wrap.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.82); backdrop-filter:blur(5px); z-index:999999; display:flex; align-items:center; justify-content:center; padding:18px; font-family:Inter,Poppins,sans-serif;';
+            wrap.innerHTML = '<div style="background:#fff;max-width:410px;width:100%;border-radius:20px;padding:26px 22px;border:2px solid #fca5a5;text-align:center;box-shadow:0 24px 50px rgba(127,29,29,0.28);"><span style="display:inline-block;background:#dc2626;color:#fff;font-size:0.68rem;font-weight:800;padding:4px 12px;border-radius:999px;margin-bottom:10px;">TANDA MERAH • BELUM TERSEDIA</span><h3 style="margin:0 0 8px;color:#991b1b;font-size:1.06rem;font-weight:800;">Portal Member 10K Belum Dapat Diakses</h3><p style="margin:0 0 16px;font-size:0.82rem;color:#475569;line-height:1.55;">Paket Member 10K hingga Member Pro belum dibuka untuk umum. Saat ini silakan gunakan <b>Member Free</b> atau <b>Member 5K</b>.</p><a href="/mem-5k/" style="display:block;background:#0284c7;color:#fff;text-decoration:none;padding:11px;border-radius:999px;font-weight:700;font-size:0.8rem;margin-bottom:8px;">Buka Portal Member 5K &rarr;</a><a href="/mem-free/" style="display:block;background:#f1f5f9;color:#0f172a;text-decoration:none;padding:10px;border-radius:999px;font-weight:700;font-size:0.78rem;">Masuk ke Member Free</a></div>';
+            (document.body || document.documentElement).appendChild(wrap);
+        };
+        if (document.body) showHard10kLock();
+        else document.addEventListener('DOMContentLoaded', showHard10kLock);
+    }
     const MEMBERSHIP_DURATION_DAYS = 40;
 
     const STORAGE_KEY_USER = 'cendekia_free_user';

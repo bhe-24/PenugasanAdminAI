@@ -498,6 +498,20 @@
                     Paket soal dan butir permainan dibuat dari bahan ajar materi yang Anda unggah di Tab 1. Saat siswa pertama masuk dalam siklus 24 jam, sistem secara otomatis menghasilkan paket soal dan menyimpannya ke database bersama. Seluruh siswa Member Free lainnya akan menerima paket soal yang sama selama 24 jam tanpa memicu AI berulang kali. Setelah 24 jam habis, paket soal akan hangus dan dibuat baru dari materi terbaru.
                 </div>
 
+                <div id="bankCapacityPanel" style="background:#f8fafc; border:1px solid var(--border-light); border-radius:10px; padding:14px 16px; margin-bottom:16px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+                    <div>
+                        <div style="font-size:0.82rem; font-weight:800; color:var(--primary); display:flex; align-items:center; gap:6px;">
+                            <i class="fa-solid fa-database" style="color:#0284c7;"></i> Kapasitas Bank Soal Bersama (Pra-Generasi Otomatis)
+                        </div>
+                        <div id="bankBatchSummaryDisplay" style="font-size:0.75rem; color:var(--text-gray); margin-top:3px;">
+                            Memeriksa koleksi <code>bank_soal_batches</code>... (Target Free 1:500 • Member 5K 1:1000 per cabang)
+                        </div>
+                    </div>
+                    <button type="button" class="btn-outline" id="btnAddBankBatch" onclick="handleAddBankBatch()" style="border-color:#0284c7; color:#0284c7;">
+                        <i class="fa-solid fa-layer-group"></i> Tambah Batch Bank Soal (+100)
+                    </button>
+                </div>
+
                 <div style="display:flex; flex-wrap:wrap; gap:12px; justify-content:flex-end;">
                     <button type="button" class="btn-danger" onclick="handleResetPool()">
                         <i class="fa-solid fa-trash-can"></i> Hapus / Reset Paket Soal
@@ -1227,6 +1241,37 @@ ${lastUploadedRawText}
                 await setDoc(docRef, payload);
                 materialsMap[targetDocId] = payload;
 
+                // Pra-generasi batch awal di latar belakang agar bank soal langsung terisi dari materi baru
+                try {
+                    const warmTargets = ['kuis_pintar', 'tebak_kata', 'perbaiki_kalimat'];
+                    Promise.allSettled(warmTargets.map(async (gk, idx) => {
+                        const res = await fetch('/api/central', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                action: 'generate-bank-batch',
+                                materials: [payload],
+                                gameKey: gk,
+                                batchIndex: idx,
+                                count: 15,
+                                tier: '5k'
+                            })
+                        });
+                        if (!res.ok) return;
+                        const data = await res.json().catch(() => ({}));
+                        if (Array.isArray(data.items) && data.items.length > 0) {
+                            await setDoc(doc(db, 'bank_soal_batches', `${gk}_mat_${Date.now().toString(36)}`), {
+                                gameKey: gk,
+                                materialId: targetDocId,
+                                materialTitle: title,
+                                count: data.items.length,
+                                items: data.items,
+                                createdAt: Date.now()
+                            });
+                        }
+                    }));
+                } catch (warmErr) {}
+
                 Swal.fire({
                     icon: 'success',
                     title: isEdit ? 'Bahan Ajar Diperbarui!' : 'Bahan Ajar Baru Ditambahkan!',
@@ -1572,10 +1617,87 @@ ${(sec.content || '').slice(0, 500)}${sec.content && sec.content.length > 500 ? 
                 } else {
                     markPoolExpired();
                 }
+
+                // Ringkas statistik koleksi bank_soal_batches
+                const summaryEl = document.getElementById('bankBatchSummaryDisplay');
+                if (summaryEl) {
+                    try {
+                        const batchSnap = await getDocs(collection(db, "bank_soal_batches"));
+                        let totalBatch = 0;
+                        let totalItems = 0;
+                        const perGame = {};
+                        batchSnap.forEach((d) => {
+                            const bd = d.data() || {};
+                            totalBatch++;
+                            const c = Array.isArray(bd.items) ? bd.items.length : (bd.count || 0);
+                            totalItems += c;
+                            const gk = bd.gameKey || 'umum';
+                            perGame[gk] = (perGame[gk] || 0) + c;
+                        });
+                        const breakdown = Object.entries(perGame).map(([k, v]) => `${k}: ${v}`).join(' • ');
+                        summaryEl.innerHTML = `Total tersimpan: <b>${totalItems.toLocaleString('id-ID')} butir AI</b> (${totalBatch} batch) &mdash; ${breakdown || 'Belum ada batch tambahan (pakai Bank Bawaan)'}`;
+                    } catch (bErr) {
+                        summaryEl.textContent = 'Bank soal lokal & cadangan aktif. Gagal membaca statistik cloud.';
+                    }
+                }
             } catch (err) {
                 console.error("Gagal membaca status pool:", err);
                 badge.className = 'status-badge badge-expired';
                 badge.textContent = 'Gagal memuat status';
+            }
+        };
+
+        window.handleAddBankBatch = async () => {
+            const btn = document.getElementById('btnAddBankBatch');
+            const mats = Object.values(materialsMap).filter(m => m.content && m.content.trim().length > 20);
+            if (mats.length === 0) {
+                Swal.fire('Materi Kosong', 'Unggah minimal 1 bahan ajar materi terlebih dahulu di Tab 1.', 'warning');
+                return;
+            }
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Menambah Batch Bank Soal...';
+            }
+            const gameKeys = ['kuis_pintar', 'perbaiki_kalimat', 'tebak_kata', 'susun_kata', 'teka_teki', 'tebak_sastra', 'tantangan_cepat'];
+            let totalCreated = 0;
+            let batchOffset = Date.now() % 11;
+            try {
+                for (let i = 0; i < gameKeys.length; i++) {
+                    const gk = gameKeys[i];
+                    try {
+                        const res = await fetch('/api/central', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                action: 'generate-bank-batch',
+                                materials: mats.slice(0, 6),
+                                gameKey: gk,
+                                batchIndex: batchOffset + i,
+                                count: 16,
+                                tier: '5k'
+                            })
+                        });
+                        if (!res.ok) continue;
+                        const data = await res.json().catch(() => ({}));
+                        if (Array.isArray(data.items) && data.items.length > 0) {
+                            await setDoc(doc(db, 'bank_soal_batches', `${gk}_adm_${Date.now().toString(36)}_${i}`), {
+                                gameKey: gk,
+                                materialTitle: data.materialTitle || 'Kurikulum Literasi',
+                                count: data.items.length,
+                                items: data.items,
+                                createdAt: Date.now()
+                            });
+                            totalCreated += data.items.length;
+                        }
+                    } catch (innerErr) {}
+                }
+                await loadPoolStatus();
+                Swal.fire('Batch Bank Soal Ditambahkan!', `Sebanyak ${totalCreated} butir soal unik baru berhasil ditambahkan ke bank_soal_batches.`, totalCreated > 0 ? 'success' : 'info');
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fa-solid fa-layer-group"></i> Tambah Batch Bank Soal (+100)';
+                }
             }
         };
 
