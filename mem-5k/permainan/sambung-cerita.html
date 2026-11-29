@@ -238,8 +238,11 @@
             playedRecords.push({
                 q: `Pemantik Babak ${bIndex + 1}: "${cur.opener || ''}"`,
                 isCorrect: true,
+                isCreative: true,
+                aiScore: Number(aiRes.score) || 85,
                 selectedText: txt,
                 correctText: `Skor AI Kurator: ${aiRes.score}/100 (${words} kata)`,
+                kutipanMateri: aiRes.correctedSample ? `Contoh Polesan Diksi: "${aiRes.correctedSample}"` : (cur.kutipanMateri || ''),
                 exp: `${aiRes.praise} ${aiRes.review} Saran: ${aiRes.suggestion}`
             });
 
@@ -296,7 +299,10 @@
 
         async function finishGameRound() {
             const total = prompts.length || 3;
-            const resultData = { score: 100, correctCount: total, totalCount: total, xpEarned: score, questions: playedRecords, mode: currentMode };
+            const avgAi = playedRecords.length > 0
+                ? Math.round(playedRecords.reduce((acc, r) => acc + (Number(r.aiScore) || 85), 0) / playedRecords.length)
+                : 85;
+            const resultData = { score: avgAi, correctCount: total, totalCount: total, xpEarned: score, questions: playedRecords, mode: currentMode };
             await CendekiaApp.saveGameResult('sambung_cerita', resultData, currentMode);
             CendekiaApp.clearGameDraft('sambung_cerita', currentMode);
             CendekiaApp.completeChallenge('tc_3');

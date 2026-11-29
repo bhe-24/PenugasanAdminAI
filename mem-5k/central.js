@@ -4841,12 +4841,19 @@ const CendekiaApp = (function () {
             }
 
             const studentName = userProfile?.name || evalData.studentName || 'Peserta Cendekia';
-            const studentTier = userProfile?.tier || 'Member Free';
+            const studentTier = userProfile?.tier || 'Member 5K';
+            const reportTitle = evalData.title || 'Laporan Evaluasi Pembelajaran & Kartu Nilai';
+            const rawMode = String(evalData.mode || 'santai').trim();
+            const modeLabel = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
             const dateStr = new Date().toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
             const timeStr = getWIBDate().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB';
+            const questions = Array.isArray(evalData.questions) ? evalData.questions : [];
+            const totalCount = evalData.totalCount || questions.length || 0;
+            const correctCount = typeof evalData.correctCount === 'number'
+                ? evalData.correctCount
+                : questions.filter(q => q && q.isCorrect).length;
+            const wrongCount = Math.max(0, totalCount - correctCount);
             const score = Math.round(evalData.score || 0);
-            const correctCount = evalData.correctCount || 0;
-            const totalCount = evalData.totalCount || (evalData.questions ? evalData.questions.length : 15);
             const xpEarned = evalData.xpEarned || (correctCount * 10);
 
             let gradeText = "SANGAT BAIK (MAHIR LITERASI)";
@@ -4862,72 +4869,132 @@ const CendekiaApp = (function () {
                 gradeColor = "#0284c7";
             }
 
-            // Susun baris soal untuk lembar pembahasan
+            // Susun tiap butir soal dengan format editorial rapi tanpa kotak-kotak tabel
             const questionBlocks = [];
-            const questions = evalData.questions || [];
-
             questions.forEach((q, idx) => {
+                if (!q) return;
                 const qNum = idx + 1;
-                const isCorrect = q.isCorrect;
-                const selectedText = q.selectedText || (q.options ? q.options[q.selectedIdx] : '-');
-                const correctText = q.correctText || (q.options ? q.options[q.correctIdx] : '-');
-                const explanation = q.exp || q.explanation || 'Pembahasan kaidah tertera pada bahan ajar kurikulum.';
+                const isCreative = Boolean(q.isCreative || /^Skor AI Kurator|^Skor Estetika/i.test(String(q.correctText || '')));
+                const isCorrect = Boolean(q.isCorrect);
+                const selectedText = String(q.selectedText || (Array.isArray(q.options) && q.selectedIdx !== undefined ? q.options[q.selectedIdx] : '') || '(Tidak dijawab)');
+                const correctText = String(q.correctText || (Array.isArray(q.options) && q.correctIdx !== undefined ? q.options[q.correctIdx] : '') || '-');
+                const rawExp = String(q.exp || q.explanation || q.desc || '').trim();
+                const rawCite = String(q.kutipanMateri || q.citation || '').trim();
+                const cleanQText = String(q.q || q.question || q.prompt || 'Butir Soal');
+
+                let explanationText = rawExp;
+                if (!explanationText) {
+                    explanationText = isCreative
+                        ? 'Karya telah ditelaah langsung oleh Kurator AI berdasarkan kesesuaian alur, diksi, dan EYD V.'
+                        : `Jawaban yang tepat sesuai kaidah KBBI V & EYD V adalah "${correctText}".`;
+                }
+
+                const statusText = isCreative ? 'DINILAI KURATOR AI' : (isCorrect ? 'BENAR ✓' : 'SALAH ✗');
+                const statusColor = isCreative ? '#9d174d' : (isCorrect ? '#059669' : '#dc2626');
+                const accentBarColor = isCreative ? '#db2777' : (isCorrect ? '#10b981' : '#ef4444');
+
+                const detailStack = [];
+                if (isCreative) {
+                    detailStack.push({
+                        text: [
+                            { text: 'Karya / Lanjutan Anda: ', bold: true, color: '#334155' },
+                            { text: `"${selectedText}"`, color: '#1e293b' }
+                        ],
+                        fontSize: 9,
+                        margin: [0, 0, 0, 3]
+                    });
+                    detailStack.push({
+                        text: [
+                            { text: 'Penilaian: ', bold: true, color: '#9d174d' },
+                            { text: correctText, bold: true, color: '#003366' }
+                        ],
+                        fontSize: 9,
+                        margin: [0, 0, 0, 4]
+                    });
+                } else {
+                    const answerRichText = [
+                        { text: 'Jawaban Anda: ', bold: true, color: '#334155' },
+                        { text: selectedText, bold: true, color: isCorrect ? '#065f46' : '#dc2626' }
+                    ];
+                    if (!isCorrect || (correctText && correctText !== '-' && correctText.toUpperCase() !== selectedText.toUpperCase())) {
+                        answerRichText.push({ text: '   •   Kunci Jawaban: ', bold: true, color: '#334155' });
+                        answerRichText.push({ text: correctText, bold: true, color: '#059669' });
+                    }
+                    detailStack.push({
+                        text: answerRichText,
+                        fontSize: 9,
+                        margin: [0, 0, 0, 4]
+                    });
+                }
+
+                // Pembahasan ditempatkan tepat di bawah setiap soal & jawaban
+                detailStack.push({
+                    text: [
+                        { text: 'Pembahasan: ', bold: true, color: '#003366' },
+                        { text: explanationText, color: '#334155' }
+                    ],
+                    fontSize: 8.5,
+                    lineHeight: 1.35,
+                    margin: [0, 0, 0, rawCite && !explanationText.includes(rawCite) ? 3 : 0]
+                });
+
+                if (rawCite && !explanationText.includes(rawCite)) {
+                    detailStack.push({
+                        text: [
+                            { text: 'Rujukan Materi: ', bold: true, color: '#64748b' },
+                            { text: rawCite, italics: true, color: '#64748b' }
+                        ],
+                        fontSize: 8,
+                        lineHeight: 1.3
+                    });
+                }
 
                 questionBlocks.push({
-                    margin: [0, 6, 0, 10],
+                    unbreakable: true,
+                    margin: [0, 4, 0, 8],
                     stack: [
                         {
-                            text: `${qNum}. ${q.q || q.question || 'Pertanyaan'}`,
-                            fontSize: 10,
-                            bold: true,
-                            color: '#003366',
-                            margin: [0, 0, 0, 4]
+                            columns: [
+                                {
+                                    width: '*',
+                                    text: `${qNum}. ${cleanQText}`,
+                                    fontSize: 9.5,
+                                    bold: true,
+                                    color: '#0f172a',
+                                    lineHeight: 1.3
+                                },
+                                {
+                                    width: 'auto',
+                                    text: statusText,
+                                    fontSize: 8.5,
+                                    bold: true,
+                                    color: statusColor,
+                                    alignment: 'right',
+                                    margin: [10, 1, 0, 0]
+                                }
+                            ],
+                            margin: [0, 0, 0, 5]
                         },
                         {
+                            margin: [4, 0, 0, 6],
                             table: {
                                 widths: ['*'],
-                                body: [
-                                    [
-                                        {
-                                            fillColor: isCorrect ? '#ecfdf5' : '#fef2f2',
-                                            borderColor: [isCorrect ? '#a7f3d0' : '#fecaca', isCorrect ? '#a7f3d0' : '#fecaca', isCorrect ? '#a7f3d0' : '#fecaca', isCorrect ? '#a7f3d0' : '#fecaca'],
-                                            stack: [
-                                                {
-                                                    text: isCorrect 
-                                                        ? `✓ Jawaban Anda Benar: ${selectedText}` 
-                                                        : `✗ Jawaban Anda: ${selectedText} | Kunci Jawaban Benar: ${correctText}`,
-                                                    fontSize: 9,
-                                                    bold: true,
-                                                    color: isCorrect ? '#065f46' : '#991b1b',
-                                                    margin: [6, 4, 6, 4]
-                                                }
-                                            ]
-                                        }
-                                    ]
-                                ]
+                                body: [[{ stack: detailStack }]]
+                            },
+                            layout: {
+                                hLineWidth: () => 0,
+                                vLineWidth: (i) => (i === 0 ? 2.5 : 0),
+                                vLineColor: () => accentBarColor,
+                                paddingLeft: () => 10,
+                                paddingRight: () => 2,
+                                paddingTop: () => 2,
+                                paddingBottom: () => 2
                             }
                         },
                         {
-                            table: {
-                                widths: ['*'],
-                                body: [
-                                    [
-                                        {
-                                            fillColor: '#f8fafc',
-                                            borderColor: ['#e2e8f0', '#e2e8f0', '#e2e8f0', '#e2e8f0'],
-                                            stack: [
-                                                {
-                                                    text: `Pembahasan Kaidah: ${explanation}`,
-                                                    fontSize: 8.5,
-                                                    italics: true,
-                                                    color: '#334155',
-                                                    margin: [6, 4, 6, 4]
-                                                }
-                                            ]
-                                        }
-                                    ]
-                                ]
-                            }
+                            canvas: [
+                                { type: 'line', x1: 0, y1: 0, x2: 523, y2: 0, lineWidth: 0.6, lineColor: '#e2e8f0' }
+                            ]
                         }
                     ]
                 });
@@ -4935,106 +5002,145 @@ const CendekiaApp = (function () {
 
             const docDefinition = {
                 pageSize: 'A4',
-                pageMargins: [36, 36, 36, 40],
+                pageMargins: [36, 40, 36, 42],
                 header: function(currentPage, pageCount) {
                     return {
-                        margin: [36, 15, 36, 0],
+                        margin: [36, 16, 36, 0],
                         columns: [
-                            { text: 'Cendekia Aksara Edukasi — Lembar Evaluasi Belajar', fontSize: 7.5, color: '#94a3b8' },
+                            { text: 'Cendekia Aksara Edukasi • Laporan Evaluasi Member 5K', fontSize: 7.5, color: '#94a3b8' },
                             { text: `Halaman ${currentPage} dari ${pageCount}`, alignment: 'right', fontSize: 7.5, color: '#94a3b8' }
                         ]
                     };
                 },
                 content: [
-                    // 1. BANNER KOP SURAT RESMI
+                    // 1. HEADER EDITORIAL BERSIH (TANPA KOTAK TABEL)
+                    {
+                        canvas: [
+                            { type: 'rect', x: 0, y: 0, w: 523, h: 3, color: '#003366' },
+                            { type: 'rect', x: 0, y: 3, w: 140, h: 1.5, color: '#d4af37' }
+                        ],
+                        margin: [0, 0, 0, 10]
+                    },
+                    {
+                        columns: [
+                            {
+                                width: '*',
+                                stack: [
+                                    { text: 'PT CENDEKIA AKSARA EDUKASI', fontSize: 8.5, bold: true, color: '#b45309', letterSpacing: 0.5 },
+                                    { text: reportTitle.toUpperCase(), fontSize: 13.5, bold: true, color: '#003366', margin: [0, 2, 0, 2] },
+                                    { text: 'Rekapitulasi Jawaban Benar/Salah serta Pembahasan Setiap Soal & Kaidah', fontSize: 8.5, color: '#64748b' }
+                                ]
+                            },
+                            {
+                                width: 'auto',
+                                alignment: 'right',
+                                stack: [
+                                    { text: `Mode: ${modeLabel}`, fontSize: 8.5, bold: true, color: '#0284c7' },
+                                    { text: dateStr, fontSize: 8, color: '#475569', margin: [0, 2, 0, 0] },
+                                    { text: timeStr, fontSize: 8, color: '#64748b' }
+                                ]
+                            }
+                        ],
+                        margin: [0, 0, 0, 10]
+                    },
+                    {
+                        canvas: [{ type: 'line', x1: 0, y1: 0, x2: 523, y2: 0, lineWidth: 1, lineColor: '#cbd5e1' }],
+                        margin: [0, 0, 0, 10]
+                    },
+
+                    // 2. IDENTITAS PESERTA (RINGKAS & BERSIH TANPA GARIS KOTAK)
+                    {
+                        columns: [
+                            {
+                                width: '*',
+                                text: [
+                                    { text: 'Nama Peserta: ', fontSize: 9, color: '#64748b' },
+                                    { text: studentName, fontSize: 9.5, bold: true, color: '#003366' }
+                                ]
+                            },
+                            {
+                                width: 'auto',
+                                text: [
+                                    { text: 'Keanggotaan: ', fontSize: 9, color: '#64748b' },
+                                    { text: studentTier, fontSize: 9, bold: true, color: '#0284c7' },
+                                    { text: `   •   No. Ref: CA-${Date.now().toString().slice(-6)}`, fontSize: 8.5, color: '#64748b' }
+                                ]
+                            }
+                        ],
+                        margin: [0, 0, 0, 12]
+                    },
+
+                    // 3. RINGKASAN NILAI MODERN (TANPA GRID TABEL BERGARIS)
                     {
                         table: {
-                            widths: ['*'],
+                            widths: ['25%', '25%', '25%', '25%'],
                             body: [
                                 [
                                     {
-                                        fillColor: '#003366',
-                                        borderColor: ['#003366', '#003366', '#003366', '#003366'],
-                                        margin: [10, 10, 10, 10],
+                                        fillColor: '#f8fafc',
+                                        margin: [6, 8, 6, 8],
+                                        alignment: 'center',
                                         stack: [
-                                            { text: 'PT CENDEKIA AKSARA EDUKASI', fontSize: 13, bold: true, color: '#f59e0b', alignment: 'center' },
-                                            { text: 'LEMBAR HASIL EVALUASI PEMBELAJARAN & KUIS LITERASI', fontSize: 11, bold: true, color: '#ffffff', alignment: 'center', margin: [0, 2, 0, 2] },
-                                            { text: 'Program Penguatan Literasi & Kaidah Bahasa Indonesia — Akses Siswa Terbuka', fontSize: 8, color: '#cbd5e1', alignment: 'center' }
+                                            { text: 'SKOR AKHIR', fontSize: 7.5, bold: true, color: '#64748b' },
+                                            { text: `${score} / 100`, fontSize: 16, bold: true, color: '#003366', margin: [0, 2, 0, 0] }
+                                        ]
+                                    },
+                                    {
+                                        fillColor: '#ecfdf5',
+                                        margin: [6, 8, 6, 8],
+                                        alignment: 'center',
+                                        stack: [
+                                            { text: 'BENAR', fontSize: 7.5, bold: true, color: '#047857' },
+                                            { text: `${correctCount} Soal`, fontSize: 14, bold: true, color: '#059669', margin: [0, 2, 0, 0] }
+                                        ]
+                                    },
+                                    {
+                                        fillColor: '#fef2f2',
+                                        margin: [6, 8, 6, 8],
+                                        alignment: 'center',
+                                        stack: [
+                                            { text: 'SALAH', fontSize: 7.5, bold: true, color: '#b91c1c' },
+                                            { text: `${wrongCount} Soal`, fontSize: 14, bold: true, color: '#dc2626', margin: [0, 2, 0, 0] }
+                                        ]
+                                    },
+                                    {
+                                        fillColor: '#f5f3ff',
+                                        margin: [6, 8, 6, 8],
+                                        alignment: 'center',
+                                        stack: [
+                                            { text: 'POIN XP', fontSize: 7.5, bold: true, color: '#6d28d9' },
+                                            { text: `+${xpEarned} XP`, fontSize: 14, bold: true, color: '#7c3aed', margin: [0, 2, 0, 0] }
                                         ]
                                     }
                                 ]
                             ]
                         },
+                        layout: 'noBorders',
+                        margin: [0, 0, 0, 8]
+                    },
+                    {
+                        text: [
+                            { text: 'PREDIKAT CAPAIAN: ', bold: true, fontSize: 8.5, color: '#475569' },
+                            { text: gradeText, bold: true, fontSize: 9, color: gradeColor }
+                        ],
+                        alignment: 'center',
+                        margin: [0, 2, 0, 14]
+                    },
+                    {
+                        canvas: [{ type: 'line', x1: 0, y1: 0, x2: 523, y2: 0, lineWidth: 1, lineColor: '#003366' }],
                         margin: [0, 0, 0, 12]
                     },
 
-                    // 2. KARTU IDENTITAS PESERTA
+                    // 4. JUDUL BAGIAN PEMBAHASAN
                     {
-                        table: {
-                            widths: ['25%', '35%', '20%', '20%'],
-                            body: [
-                                [
-                                    { text: 'Nama Siswa', bold: true, fontSize: 8.5, color: '#475569', fillColor: '#f1f5f9' },
-                                    { text: studentName, bold: true, fontSize: 8.5, color: '#003366' },
-                                    { text: 'Status Akun', bold: true, fontSize: 8.5, color: '#475569', fillColor: '#f1f5f9' },
-                                    { text: studentTier, bold: true, fontSize: 8.5, color: '#0284c7' }
-                                ],
-                                [
-                                    { text: 'Waktu Pelaksanaan', bold: true, fontSize: 8.5, color: '#475569', fillColor: '#f1f5f9' },
-                                    { text: `${dateStr} (${timeStr})`, fontSize: 8, color: '#334155' },
-                                    { text: 'Nomor Sertifikat', bold: true, fontSize: 8.5, color: '#475569', fillColor: '#f1f5f9' },
-                                    { text: `CA-${Date.now().toString().slice(-6)}`, fontSize: 8, bold: true, color: '#64748b' }
-                                ]
-                            ]
-                        },
-                        margin: [0, 0, 0, 12]
-                    },
-
-                    // 3. KARTU REKAPITULASI NILAI
-                    {
-                        table: {
-                            widths: ['30%', '23%', '23%', '24%'],
-                            body: [
-                                [
-                                    { text: 'SKOR AKHIR', alignment: 'center', fontSize: 8, bold: true, color: '#475569', fillColor: '#e2e8f0' },
-                                    { text: 'JAWABAN BENAR', alignment: 'center', fontSize: 8, bold: true, color: '#065f46', fillColor: '#d1fae5' },
-                                    { text: 'JAWABAN SALAH', alignment: 'center', fontSize: 8, bold: true, color: '#991b1b', fillColor: '#fee2e2' },
-                                    { text: 'TOTAL POIN XP', alignment: 'center', fontSize: 8, bold: true, color: '#5b21b6', fillColor: '#ede9fe' }
-                                ],
-                                [
-                                    { text: `${score} / 100`, alignment: 'center', fontSize: 18, bold: true, color: '#003366', margin: [0, 6, 0, 6] },
-                                    { text: `${correctCount} Soal`, alignment: 'center', fontSize: 13, bold: true, color: '#059669', margin: [0, 6, 0, 6] },
-                                    { text: `${totalCount - correctCount} Soal`, alignment: 'center', fontSize: 13, bold: true, color: '#dc2626', margin: [0, 6, 0, 6] },
-                                    { text: `+${xpEarned} XP`, alignment: 'center', fontSize: 13, bold: true, color: '#7c3aed', margin: [0, 6, 0, 6] }
-                                ],
-                                [
-                                    {
-                                        colSpan: 4,
-                                        fillColor: '#f8fafc',
-                                        alignment: 'center',
-                                        text: [
-                                            { text: 'PREDIKAT CAPAIAN: ', bold: true, fontSize: 8.5, color: '#475569' },
-                                            { text: gradeText, bold: true, fontSize: 9, color: gradeColor }
-                                        ],
-                                        margin: [0, 4, 0, 4]
-                                    },
-                                    {}, {}, {}
-                                ]
-                            ]
-                        },
-                        margin: [0, 0, 0, 16]
-                    },
-
-                    // 4. JUDUL BAGIAN EVALUASI
-                    {
-                        text: 'LEMBAR PEMBAHASAN SOAL & KAIDAH LITERASI',
-                        fontSize: 10,
+                        text: 'RINCIAN JAWABAN & PEMBAHASAN SETIAP SOAL',
+                        fontSize: 10.5,
                         bold: true,
                         color: '#003366',
-                        margin: [0, 0, 0, 6]
+                        margin: [0, 0, 0, 3]
                     },
                     {
-                        text: 'Gunakan lembar pembahasan di bawah ini untuk mempelajari kaidah bahasa dan memperkuat kompetensi literasi:',
+                        text: 'Setiap butir di bawah menampilkan status benar/salah, jawaban Anda dibandingkan kunci resmi, serta pembahasan kaidah lengkap di bawahnya.',
                         fontSize: 8,
                         color: '#64748b',
                         margin: [0, 0, 0, 10]
@@ -5075,7 +5181,12 @@ const CendekiaApp = (function () {
                 }
             };
 
-            const fileName = `Evaluasi-Kuis-Cendekia-${getTodayDateKeyWIB()}-${studentName.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
+            const slugTitle = String(evalData.title || 'Evaluasi-Bermain-Cendekia')
+                .replace(/Laporan Evaluasi Pembelajaran\s*-\s*/i, '')
+                .replace(/[^a-zA-Z0-9]+/g, '-')
+                .replace(/^-|-$/g, '')
+                .slice(0, 40) || 'Evaluasi-Cendekia';
+            const fileName = `${slugTitle}-${getTodayDateKeyWIB()}-${studentName.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
             window.pdfMake.createPdf(docDefinition).download(fileName);
         };
 

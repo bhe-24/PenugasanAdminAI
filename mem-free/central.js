@@ -4832,7 +4832,49 @@ const CendekiaApp = (function () {
     // ========================================================
     // GENERATOR LAPORAN EVALUASI & HASIL BELAJAR (PDFMAKE)
     // ========================================================
+    function showPdfUpgradeLockModal() {
+        if (typeof document === 'undefined') return;
+        const existing = document.getElementById('cendekiaPdfUpgradeModal');
+        if (existing) existing.remove();
+
+        const overlay = document.createElement('div');
+        overlay.id = 'cendekiaPdfUpgradeModal';
+        overlay.style.cssText = 'position:fixed; inset:0; background:rgba(15,23,42,0.75); backdrop-filter:blur(4px); z-index:99999; display:flex; align-items:center; justify-content:center; padding:18px; font-family:Inter,Poppins,sans-serif;';
+        overlay.innerHTML = `
+            <div style="background:#ffffff; width:100%; max-width:390px; border-radius:20px; padding:24px 20px; border:2px solid #fde68a; text-align:center; box-shadow:0 24px 50px rgba(0,0,0,0.28);">
+                <div style="width:56px; height:56px; border-radius:50%; background:#fef3c7; color:#b45309; display:flex; align-items:center; justify-content:center; margin:0 auto 12px; font-size:1.35rem; font-weight:800;">
+                    🔒
+                </div>
+                <span style="display:inline-block; background:#fef3c7; color:#b45309; font-size:0.66rem; font-weight:800; padding:4px 12px; border-radius:999px; margin-bottom:8px; text-transform:uppercase;">
+                    Fitur Khusus Member 5K
+                </span>
+                <h3 style="margin:0 0 8px; color:#003366; font-size:1.05rem; font-weight:800;">
+                    Unduh Laporan Evaluasi PDF Terkunci
+                </h3>
+                <p style="margin:0 0 18px; font-size:0.8rem; color:#475569; line-height:1.55;">
+                    Akses unduh dokumen PDF hasil bermain beserta kunci jawaban &amp; pembahasan lengkap hanya tersedia untuk akun <b>Member 5K</b>.
+                </p>
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                    <a href="/mem-free/langganan.html?pkg=5k" style="display:block; background:linear-gradient(135deg,#f59e0b,#d97706); color:#ffffff; text-decoration:none; padding:12px 14px; border-radius:999px; font-weight:800; font-size:0.82rem; box-shadow:0 6px 16px rgba(217,119,6,0.3);">
+                        Upgrade Sekarang (Member 5K) &rarr;
+                    </a>
+                    <button type="button" id="btnClosePdfUpgradeModal" style="background:#f1f5f9; border:none; color:#475569; padding:10px; border-radius:999px; font-weight:700; font-size:0.78rem; cursor:pointer;">
+                        Tetap di Halaman Pembahasan
+                    </button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay || e.target.id === 'btnClosePdfUpgradeModal') overlay.remove();
+        });
+    }
+
     function downloadEvaluationPDF(evalData, userProfile) {
+        if (!IS_MEM_5K) {
+            showPdfUpgradeLockModal();
+            return;
+        }
         const executePdf = () => {
             if (!window.pdfMake) {
                 alert("Pustaka PDFMake belum siap. Harap tunggu beberapa detik.");
