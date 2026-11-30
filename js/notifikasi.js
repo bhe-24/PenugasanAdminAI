@@ -1470,7 +1470,42 @@ if (window.__cendekia_notifikasi_loaded__) {
                 cekNotifikasiUlangTahun(user);
             }
 
+            cekNotifikasiFormulirPublik();
             checkAndPromptPermission();
+        }
+
+        async function cekNotifikasiFormulirPublik() {
+            try {
+                const now = Date.now();
+                const lastCheck = Number(localStorage.getItem('cendekia_last_public_form_check') || 0);
+                if (now - lastCheck < 5 * 60 * 1000) return;
+                localStorage.setItem('cendekia_last_public_form_check', String(now));
+
+                const res = await fetch('/api/central?action=form-public-notifs');
+                if (!res.ok) return;
+                const data = await res.json().catch(() => ({}));
+                const items = Array.isArray(data.items) ? data.items : [];
+                if (!items.length) return;
+
+                let seen = [];
+                try { seen = JSON.parse(localStorage.getItem('cendekia_seen_public_forms') || '[]'); } catch (_) { seen = []; }
+                const seenSet = new Set(Array.isArray(seen) ? seen : []);
+
+                for (const item of items.slice(0, 3)) {
+                    const key = String(item.id || item.slug || '');
+                    if (!key || seenSet.has(key)) continue;
+                    seenSet.add(key);
+                    await kirimNotifikasi({
+                        judul: `📋 ${item.title || 'Formulir Publik Baru'}`,
+                        pesan: item.message || 'Formulir publik baru Cendekia Aksara telah dibuka. Klik untuk mengisi.',
+                        urlTujuan: item.url || `/f/${item.displaySlug || item.slug}`,
+                        jenis: 'formulir',
+                        icon: 'star'
+                    });
+                    break;
+                }
+                localStorage.setItem('cendekia_seen_public_forms', JSON.stringify(Array.from(seenSet).slice(-40)));
+            } catch (_) {}
         }
 
         if (document.readyState === 'loading') {

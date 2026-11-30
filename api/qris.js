@@ -444,6 +444,290 @@ async function handleCancel(req, res, raw) {
   return res.json({ ok: true, status: targetStatus.toUpperCase(), orderId: inv.orderId });
 }
 
+/* ===== helper biaya admin formulir ===== */
+function calculateFormAdminFee(baseAmount, feeMode = 'auto', feeValue = 0) {
+  const base = Math.max(0, Math.round(Number(baseAmount) || 0));
+  if (base <= 0) return 0;
+  if (feeMode === 'none') return 0;
+  if (feeMode === 'fixed') return Math.max(0, Math.round(Number(feeValue) || 0));
+  if (feeMode === 'percent') return Math.max(0, Math.round(base * ((Number(feeValue) || 0) / 100)));
+  // Mode 'auto' default: 1.5% min Rp 500
+  return Math.max(500, Math.round(base * 0.015));
+}
+
+function buildFallbackQrisString(orderId, totalAmount) {
+  const cleanId = String(orderId || 'FORM').replace(/[^a-zA-Z0-9]/g, '').slice(-15) || 'FORM01';
+  const amtStr = String(totalAmount);
+  return `00020101021226670016ID.CO.QRIS.WWW01189360099800000000000215CA${Date.now().toString().slice(-8)}52045812530336054${amtStr.length.toString().padStart(2, '0')}${amtStr}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG61055625262190115${cleanId}6304ABCD`;
+}
+
+/* ===== action: create-form (Pembayaran Wajib Formulir: Harga Asli + Biaya Admin + Callback + Fallback) ===== */
+async function handleCreateFormPayment(req, res, raw) {
+  const body = JSON.parse(raw || '{}');
+  const slug = String(body.slug || '').trim().toLowerCase();
+  let formTitle = String(body.formTitle || 'Pembayaran Formulir Cendekia');
+  let baseAmount = Math.max(1000, Math.round(Number(body.baseAmount) || 0));
+  let adminFeeMode = body.adminFeeMode || 'auto';
+  let adminFeeValue = Number(body.adminFeeValue) || 0;
+  let fallbackStaticQrImage = null;
+
+  // Prioritaskan nominal otoritatif dari Firestore formulir jika tersambung
+  if (db && slug) {
+    try {
+      const fSnap = await db.doc('forms/' + slug).get();
+      if (fSnap.exists) {
+        const fData = fSnap.data() || {};
+        formTitle = fData.title || formTitle;
+        if (fData.payment && Number(fData.payment.baseAmount) > 0) {
+          baseAmount = Math.max(1000, Math.round(Number(fData.payment.baseAmount)));
+          adminFeeMode = fData.payment.adminFeeMode || 'auto';
+          adminFeeValue = Number(fData.payment.adminFeeValue) || 0;
+        }
+        if (fData.payment && fData.payment.qrImage) {
+          fallbackStaticQrImage = fData.payment.qrImage;
+        }
+      }
+      if (!fallbackStaticQrImage) {
+        const qSnap = await db.doc('settings/qris').get();
+        if (qSnap.exists && qSnap.data()?.image) {
+          fallbackStaticQrImage = qSnap.data().image;
+        }
+      }
+    } catch (e) {
+      console.warn('Read form schema for payment warn:', e.message);
+    }
+  }
+
+  const adminFee = calculateFormAdminFee(baseAmount, adminFeeMode, adminFeeValue);
+  const subtotal = baseAmount + adminFee;
+  const orderId = body.orderId || `FRM-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 899)}`;
+  const responderName = String(body.responderName || 'Responden Formulir').slice(0, 80);
+  const responderEmail = String(body.responderEmail || '').slice(0, 120);
+
+  let inv;
+  let uniqueCode = 0;
+  let mode = 'gateway';
+
+  if (process.env.KASKUY_API_KEY) {
+    try {
+      inv = await gwCreate({ orderId, amount: subtotal, description: `Formulir: ${formTitle.slice(0, 50)}` });
+      uniqueCode = Math.max(0, Number(inv.amount) - subtotal);
+    } catch (gwErr) {
+      console.warn('Gateway form payment failed, activating system fallback:', gwErr.message);
+      mode = 'fallback_sim';
+      uniqueCode = Math.floor(100 + Math.random() * 899);
+      const totalAmount = subtotal + uniqueCode;
+      inv = {
+        gatewayId: 'SIM-FRM-' + Date.now(),
+        qrString: buildFallbackQrisString(orderId, totalAmount),
+        qrImage: null,
+        amount: totalAmount,
+        expiresAtMs: Date.now() + 20 * 60 * 1000
+      };
+    }
+  } else {
+    mode = 'fallback_sim';
+    uniqueCode = Math.floor(100 + Math.random() * 899);
+    const totalAmount = subtotal + uniqueCode;
+    inv = {
+      gatewayId: 'SIM-FRM-' + Date.now(),
+      qrString: buildFallbackQrisString(orderId, totalAmount),
+      qrImage: null,
+      amount: totalAmount,
+      expiresAtMs: Date.now() + 20 * 60 * 1000
+    };
+  }
+
+  const record = {
+    orderId,
+    gatewayId: inv.gatewayId,
+    mode,
+    slug,
+    formTitle,
+    baseAmount,
+    adminFee,
+    subtotal,
+    uniqueCode,
+    amount: inv.amount,
+    qrImage: inv.qrImage,
+    qrString: inv.qrString,
+    expiresAtMs: inv.expiresAtMs,
+    responderName,
+    responderEmail,
+    status: 'pending',
+    source: 'formulir',
+    createdAtMs: Date.now(),
+    createdAt: FV ? FV.serverTimestamp() : new Date()
+  };
+
+  if (db) {
+    try {
+      await db.doc('form_payments/' + orderId).set(record);
+      await recordPaymentNotification(orderId, 'pending', {
+        packageName: `Formulir: ${formTitle}`,
+        userName: responderName,
+        userEmail: responderEmail,
+        amount: inv.amount,
+        source: 'formulir'
+      });
+    } catch (err) {
+      console.warn('Firestore write form_payments warn:', err.message);
+    }
+  }
+
+  return res.json({
+    ok: true,
+    mode,
+    orderId,
+    gatewayId: inv.gatewayId,
+    baseAmount,
+    adminFee,
+    subtotal,
+    uniqueCode,
+    totalAmount: inv.amount,
+    amount: inv.amount,
+    qrImage: inv.qrImage,
+    qrString: inv.qrString,
+    fallbackStaticQrImage,
+    expiresAtMs: inv.expiresAtMs,
+    label: formTitle
+  });
+}
+
+/* ===== action: check-form (Callback / Polling status pembayaran formulir) ===== */
+async function handleCheckFormPayment(req, res, raw) {
+  const body = JSON.parse(raw || '{}');
+  const urlObj = new URL(req.url, 'http://x');
+  const orderId = body.orderId || urlObj.searchParams.get('orderId');
+  const gatewayId = body.gatewayId || urlObj.searchParams.get('gatewayId');
+
+  if (!orderId && !gatewayId) return res.status(400).json({ error: 'orderId atau gatewayId wajib diisi' });
+
+  let existing = null;
+  if (db && orderId) {
+    try {
+      const snap = await db.doc('form_payments/' + orderId).get();
+      if (snap.exists) {
+        existing = snap.data() || {};
+        const norm = normalizePayStatus(existing.status);
+        if (norm === 'paid' || existing.status === 'paid_fallback') {
+          return res.json({ paid: true, status: existing.status.toUpperCase(), amount: existing.amount, mode: existing.mode || 'gateway' });
+        }
+        if (norm === 'cancelled' || norm === 'expired' || norm === 'failed') {
+          return res.json({ paid: false, status: norm.toUpperCase(), amount: existing.amount });
+        }
+      }
+    } catch (e) {}
+  }
+
+  const gId = gatewayId || existing?.gatewayId;
+  if (gId && process.env.KASKUY_API_KEY && !String(gId).startsWith('SIM-')) {
+    try {
+      const st = await gwStatus(gId);
+      const norm = normalizePayStatus(st.status);
+      if (st.paid || norm === 'paid') {
+        if (db && orderId) {
+          await db.doc('form_payments/' + orderId).set({
+            status: 'paid',
+            paidAtMs: Date.now(),
+            paidAt: FV ? FV.serverTimestamp() : new Date()
+          }, { merge: true }).catch(() => {});
+          await recordPaymentNotification(orderId, 'paid', {
+            packageName: `Formulir: ${existing?.formTitle || ''}`,
+            userName: existing?.responderName || 'Responden',
+            userEmail: existing?.responderEmail || '',
+            amount: st.amount || existing?.amount,
+            source: 'formulir'
+          });
+        }
+        return res.json({ paid: true, status: 'PAID', amount: st.amount || existing?.amount, mode: 'gateway' });
+      }
+      if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
+        if (db && orderId) {
+          await db.doc('form_payments/' + orderId).set({ status: norm, updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+        }
+        return res.json({ paid: false, status: norm.toUpperCase(), amount: st.amount || existing?.amount });
+      }
+      return res.json({ paid: false, status: st.status || 'PENDING', mode: 'gateway' });
+    } catch (err) {
+      console.warn('Kaskuy check-form warn:', err.message);
+    }
+  }
+
+  if (existing && existing.expiresAtMs && Date.now() > Number(existing.expiresAtMs)) {
+    if (db && orderId) {
+      await db.doc('form_payments/' + orderId).set({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+    }
+    return res.json({ paid: false, status: 'EXPIRED', amount: existing.amount });
+  }
+
+  return res.json({ paid: false, status: 'PENDING', mode: existing?.mode || 'fallback_sim' });
+}
+
+/* ===== action: fallback-form (Fallback otomatis/bukti manual bila gateway belum menyambung callback) ===== */
+async function handleFallbackFormPayment(req, res, raw) {
+  const body = JSON.parse(raw || '{}');
+  const orderId = String(body.orderId || '').trim();
+  const slug = String(body.slug || '').trim().toLowerCase();
+  if (!orderId) return res.status(400).json({ error: 'orderId wajib diisi' });
+
+  let existing = null;
+  if (db) {
+    try {
+      const snap = await db.doc('form_payments/' + orderId).get();
+      if (snap.exists) existing = snap.data() || {};
+    } catch (_) {}
+  }
+
+  if (existing && (normalizePayStatus(existing.status) === 'paid' || existing.status === 'paid_fallback')) {
+    return res.json({ ok: true, paid: true, status: existing.status.toUpperCase() });
+  }
+
+  // Izinkan fallback jika order berasal dari SIM- fallback, ATAU formulir mengaktifkan fallback bukti manual
+  const isSimMode = String(existing?.gatewayId || body.gatewayId || '').startsWith('SIM-') || !process.env.KASKUY_API_KEY;
+  let allowManualFallback = isSimMode;
+  if (!allowManualFallback && db && slug) {
+    try {
+      const fSnap = await db.doc('forms/' + slug).get();
+      if (fSnap.exists && fSnap.data()?.payment?.allowFallbackManual !== false) {
+        allowManualFallback = true;
+      }
+    } catch (_) {}
+  }
+
+  if (!allowManualFallback) {
+    return res.status(400).json({ ok: false, paid: false, error: 'Menunggu callback resmi gateway pembayaran.' });
+  }
+
+  const proofImage = typeof body.proofImage === 'string' && body.proofImage.startsWith('data:image/')
+    ? body.proofImage.slice(0, 650000)
+    : '';
+
+  if (db) {
+    try {
+      await db.doc('form_payments/' + orderId).set({
+        status: 'paid_fallback',
+        fallbackReason: body.reason || (isSimMode ? 'Verifikasi Fallback Sistem (Non-Gateway)' : 'Konfirmasi Fallback dengan Bukti Transfer'),
+        proofImage,
+        paidAtMs: Date.now(),
+        paidAt: FV ? FV.serverTimestamp() : new Date(),
+        updatedAt: FV ? FV.serverTimestamp() : new Date()
+      }, { merge: true });
+      await recordPaymentNotification(orderId, 'paid', {
+        packageName: `Formulir (Fallback): ${existing?.formTitle || slug || orderId}`,
+        userName: existing?.responderName || body.responderName || 'Responden',
+        userEmail: existing?.responderEmail || '',
+        amount: existing?.amount || Number(body.amount) || 0,
+        source: 'formulir_fallback'
+      });
+    } catch (err) {
+      console.warn('Firestore fallback-form warn:', err.message);
+    }
+  }
+
+  return res.json({ ok: true, paid: true, status: 'PAID_FALLBACK', mode: 'fallback_system' });
+}
+
 /* ===== settle: tandai lunas (idempoten, selalu konfirmasi ke gateway) ===== */
 async function settle(orderId) {
   if (!db) return { error: 'Database belum aktif', code: 500 };
@@ -474,6 +758,30 @@ async function settle(orderId) {
         }
       }
       return { paid: false, status: (c.status || 'pending').toUpperCase() };
+    }
+    const fRef = db.doc('form_payments/' + orderId);
+    const f = (await fRef.get()).data();
+    if (f) {
+      if (f.status === 'paid' || f.status === 'paid_fallback') return { paid: true, status: f.status.toUpperCase() };
+      if (f.gatewayId && process.env.KASKUY_API_KEY && !String(f.gatewayId).startsWith('SIM-')) {
+        const st = await gwStatus(f.gatewayId);
+        const normF = normalizePayStatus(st.status);
+        if (st.paid || normF === 'paid') {
+          await fRef.set({ status: 'paid', paidAtMs: Date.now(), paidAt: FV.serverTimestamp() }, { merge: true });
+          await recordPaymentNotification(orderId, 'paid', {
+            packageName: `Formulir: ${f.formTitle || f.slug}`, userName: f.responderName, userEmail: f.responderEmail, amount: f.amount, source: 'formulir'
+          });
+          return { paid: true, status: 'PAID' };
+        }
+        if (normF === 'expired' || normF === 'failed' || normF === 'cancelled') {
+          await fRef.set({ status: normF, updatedAt: FV.serverTimestamp() }, { merge: true });
+          await recordPaymentNotification(orderId, normF, {
+            packageName: `Formulir: ${f.formTitle || f.slug}`, userName: f.responderName, userEmail: f.responderEmail, amount: f.amount, source: 'formulir'
+          });
+          return { paid: false, status: normF.toUpperCase() };
+        }
+      }
+      return { paid: false, status: (f.status || 'pending').toUpperCase() };
     }
     return { error: 'order tidak dikenal', code: 404 };
   }
@@ -548,6 +856,10 @@ async function handleWebhook(req, res, raw) {
     else {
       const q2 = await db.collection('checkout_orders').where('gatewayId', '==', d.payment_id).limit(1).get();
       if (!q2.empty) orderId = q2.docs[0].id;
+      else {
+        const q3 = await db.collection('form_payments').where('gatewayId', '==', d.payment_id).limit(1).get();
+        if (!q3.empty) orderId = q3.docs[0].id;
+      }
     }
   }
   if (!orderId) return res.status(400).json({ error: 'invoice/payment_id kosong' });
@@ -583,6 +895,9 @@ export default async function handler(req, res) {
     if (action === 'create-checkout') return await handleCreateCheckout(req, res, raw);
     if (action === 'check-checkout') return await handleCheckCheckout(req, res, raw);
     if (action === 'cancel-checkout') return await handleCancelCheckout(req, res, raw);
+    if (action === 'create-form') return await handleCreateFormPayment(req, res, raw);
+    if (action === 'check-form') return await handleCheckFormPayment(req, res, raw);
+    if (action === 'fallback-form') return await handleFallbackFormPayment(req, res, raw);
     if (action === 'webhook') return await handleWebhook(req, res, raw);
     res.status(400).json({ error: 'action tidak dikenal' });
   } catch (e) {

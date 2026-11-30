@@ -1,3 +1,7 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import admin from 'firebase-admin';
 import OpenAI from 'openai';
 import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
 import { GoogleGenAI } from '@google/genai';
@@ -377,16 +381,232 @@ async function generateWithFallback(systemPrompt, userPrompt, temperature, isJso
 // ==========================================
 // 4. MAIN HANDLER
 // ==========================================
+// ==========================================
+// 3B. ENGINE FORMULIR CENDEKIA (MIRIP 100% GOOGLE FORM + QR + OG SSR)
+// ==========================================
+const FORM_PROJECT_ID = 'mading-cf676';
+const FORM_SHORT_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+function initFormFirebase() {
+    if (!process.env.FIREBASE_SERVICE_ACCOUNT) return null;
+    try {
+        if (!admin.apps.length) {
+            const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+            if (sa.private_key) sa.private_key = sa.private_key.replace(/\\n/g, '\n');
+            admin.initializeApp({ credential: admin.credential.cert(sa) });
+        }
+        return { db: admin.firestore(), auth: admin.auth(), FV: admin.firestore.FieldValue };
+    } catch (e) {
+        console.warn('[FormFirebase] Init warn:', e.message);
+        return null;
+    }
+}
+
+function decodeFirestoreRestValue(v) {
+    if (!v || typeof v !== 'object') return null;
+    if ('stringValue' in v) return v.stringValue;
+    if ('integerValue' in v) return Number(v.integerValue);
+    if ('doubleValue' in v) return Number(v.doubleValue);
+    if ('booleanValue' in v) return Boolean(v.booleanValue);
+    if ('nullValue' in v) return null;
+    if ('timestampValue' in v) return v.timestampValue;
+    if ('arrayValue' in v) return (v.arrayValue.values || []).map(decodeFirestoreRestValue);
+    if ('mapValue' in v) {
+        const out = {};
+        const fields = v.mapValue.fields || {};
+        for (const k of Object.keys(fields)) out[k] = decodeFirestoreRestValue(fields[k]);
+        return out;
+    }
+    return null;
+}
+
+async function fetchFormDocRest(collectionPath, docId) {
+    try {
+        const url = `https://firestore.googleapis.com/v1/projects/${FORM_PROJECT_ID}/databases/(default)/documents/${collectionPath}/${encodeURIComponent(docId)}`;
+        const r = await fetch(url);
+        if (!r.ok) return null;
+        const j = await r.json();
+        if (!j || !j.fields) return null;
+        const obj = {};
+        for (const k of Object.keys(j.fields)) obj[k] = decodeFirestoreRestValue(j.fields[k]);
+        return obj;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function getFormBySlugServer(slug) {
+    const clean = String(slug || '').trim().toLowerCase();
+    if (!clean) return null;
+    const fb = initFormFirebase();
+    if (fb) {
+        const snap = await fb.db.doc(`forms/${clean}`).get();
+        if (snap.exists) return { id: snap.id, ...snap.data() };
+    }
+    return await fetchFormDocRest('forms', clean);
+}
+
+async function verifyAdminCaller(req) {
+    const fb = initFormFirebase();
+    if (!fb) throw new Error('FIREBASE_SERVICE_ACCOUNT belum dikonfigurasi di server.');
+    const h = req.headers.authorization || '';
+    const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+    if (!token) {
+        const err = new Error('Autentikasi admin diperlukan.');
+        err.statusCode = 401;
+        throw err;
+    }
+    const decoded = await fb.auth.verifyIdToken(token);
+    const allowList = (process.env.ADMIN_UID_ALLOWLIST || '').split(',').map(s => s.trim()).filter(Boolean);
+    const userSnap = await fb.db.doc(`users/${decoded.uid}`).get();
+    const uData = userSnap.exists ? (userSnap.data() || {}) : {};
+    const role = String(uData.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'pengajar' && !allowList.includes(decoded.uid)) {
+        const err = new Error('Akses ditolak: akun bukan Admin/Pengajar.');
+        err.statusCode = 403;
+        throw err;
+    }
+    return { uid: decoded.uid, name: uData.name || decoded.name || 'Admin', email: uData.email || decoded.email || '', role };
+}
+
+function sanitizeSlugInput(raw) {
+    return String(raw || '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^a-z0-9-_]/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^[-_]+|[-_]+$/g, '')
+        .slice(0, 60);
+}
+
+function randomShortCode(len = 7) {
+    let out = '';
+    const bytes = crypto.randomBytes(len);
+    for (let i = 0; i < len; i++) {
+        out += FORM_SHORT_ALPHABET[bytes[i] % FORM_SHORT_ALPHABET.length];
+    }
+    return out;
+}
+
+function escapeHtmlAttr(str) {
+    return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function stripQuizAnswerKeys(formObj) {
+    if (!formObj) return null;
+    const copy = JSON.parse(JSON.stringify(formObj));
+    if (Array.isArray(copy.sections)) {
+        for (const sec of copy.sections) {
+            if (!Array.isArray(sec.items)) continue;
+            for (const item of sec.items) {
+                delete item.correctAnswers;
+                delete item.answerFeedback;
+            }
+        }
+    }
+    return copy;
+}
+
+function computeFormLifecycle(formObj) {
+    if (!formObj) return { effectiveStatus: 'not_found', closedReason: 'not_found' };
+    const st = formObj.status || 'active';
+    if (st === 'deleted') return { effectiveStatus: 'deleted', closedReason: 'deleted' };
+    if (st === 'inactive') return { effectiveStatus: 'inactive', closedReason: formObj.autoClosedReason || 'manual_off' };
+    const now = Date.now();
+    const startsAtMs = Number(formObj.startsAtMs) || 0;
+    const expiresAtMs = Number(formObj.expiresAtMs) || 0;
+    const maxRes = Number(formObj.maxResponses) || 0;
+    const curRes = Number(formObj.responseCount) || 0;
+
+    if (startsAtMs > 0 && now < startsAtMs) {
+        return { effectiveStatus: 'scheduled', closedReason: 'not_started' };
+    }
+    if (expiresAtMs > 0 && now > expiresAtMs) {
+        return { effectiveStatus: 'expired', closedReason: 'expired_date' };
+    }
+    if (maxRes > 0 && curRes >= maxRes) {
+        return { effectiveStatus: 'expired', closedReason: 'quota_full' };
+    }
+    return { effectiveStatus: 'active', closedReason: null };
+}
+
+async function syncAutoCloseIfNeeded(fb, formObj) {
+    if (!fb || !formObj || formObj.status !== 'active') return formObj;
+    const lc = computeFormLifecycle(formObj);
+    if (lc.effectiveStatus === 'expired') {
+        try {
+            await fb.db.doc(`forms/${formObj.slug}`).set({
+                status: 'inactive',
+                autoClosedReason: lc.closedReason,
+                updatedAtMs: Date.now()
+            }, { merge: true });
+            await fb.db.doc(`public_notifications/form_${formObj.slug}`).delete().catch(() => {});
+            formObj.status = 'inactive';
+            formObj.autoClosedReason = lc.closedReason;
+        } catch (e) {
+            console.warn('syncAutoClose warn:', e.message);
+        }
+    }
+    return formObj;
+}
+
+async function sendPublicFormPush(formObj, hostOrigin) {
+    const key = process.env.ONESIGNAL_API_KEY;
+    if (!key || !formObj || formObj.visibility !== 'public') return { sent: false, reason: 'no_key_or_private' };
+    const base = hostOrigin || 'https://edu-cendekia.my.id';
+    try {
+        const resp = await fetch('https://onesignal.com/api/v1/notifications', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': 'Basic ' + key
+            },
+            body: JSON.stringify({
+                app_id: 'a64fbdf1-dc29-48a3-a3a9-09e61157bca9',
+                target_channel: 'push',
+                included_segments: ['Total Subscriptions'],
+                headings: { en: `📋 ${formObj.title}`, id: `📋 ${formObj.title}` },
+                contents: {
+                    en: (formObj.ogDescription || formObj.description || 'Formulir publik baru telah diterbitkan. Isi sekarang!').slice(0, 140),
+                    id: (formObj.ogDescription || formObj.description || 'Formulir publik baru telah diterbitkan. Isi sekarang!').slice(0, 140)
+                },
+                url: `${base}/f/${formObj.displaySlug || formObj.slug}`,
+                chrome_web_icon: 'https://penugasan-admin-ai.vercel.app/img/icon-192x192.png',
+                chrome_web_badge: 'https://penugasan-admin-ai.vercel.app/img/badge-96x96.png',
+                priority: 10,
+                ttl: 86400,
+                web_push_topic: `cendekia-form-${formObj.slug}`
+            })
+        });
+        const data = await resp.json().catch(() => ({}));
+        return { sent: resp.ok, data };
+    } catch (e) {
+        return { sent: false, error: e.message };
+    }
+}
+
+function getRequestOrigin(req) {
+    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'edu-cendekia.my.id').split(',')[0].trim();
+    return `${proto}://${host}`;
+}
+
 export default async function handler(req, res) {
     res.setHeader('Access-Control-Allow-Credentials', true);
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET,OPTIONS,POST');
-    res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version');
 
     if (req.method === 'OPTIONS') return res.status(200).end();
 
     try {
-        const payload = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
+        const payload = (typeof req.body === 'string' && req.body.trim())
+            ? JSON.parse(req.body)
+            : (req.body && typeof req.body === 'object' ? req.body : {});
         let action = payload.action || req.query?.action;
 
         // Auto-detect action jika tidak disertakan dalam body
@@ -443,7 +663,7 @@ Patuhi aturan ini dengan KETAT:
                     return res.status(200).json({ hasil: parsedData });
                 } catch (err) {
                     console.error("Gagal generate calendar:", err);
-                    return res.status(500).json({ error: "Gagal menyusun topik kalender: " + err.message });
+                    return res.status(error.statusCode || 500).json({ error: "Gagal menyusun topik kalender: " + err.message });
                 }
             }
 
@@ -578,7 +798,7 @@ Format output WAJIB JSON MURNI tanpa penjelasan dan tanpa pembungkus \`\`\`json:
                     }
                 }
 
-                return res.status(500).json({ error: "Gagal merapikan materi dengan AI: " + (lastErr?.message || "Format tidak valid") });
+                return res.status(error.statusCode || 500).json({ error: "Gagal merapikan materi dengan AI: " + (lastErr?.message || "Format tidak valid") });
             }
 
             // ---------------------------------------------------------
@@ -921,7 +1141,7 @@ JUMLAH BUTIR TARGET:
                     }
                 }
 
-                return res.status(500).json({ error: "Gagal memproses soal harian dengan AI: " + (lastErr?.message || "Format respons tidak valid") });
+                return res.status(error.statusCode || 500).json({ error: "Gagal memproses soal harian dengan AI: " + (lastErr?.message || "Format respons tidak valid") });
             }
 
             // ---------------------------------------------------------
@@ -1183,7 +1403,7 @@ Ketentuan Output (SANGAT KETAT):
 
                 if (!textResponse || textResponse.trim() === '') {
                     console.error("AI Error (Ranking Karya): Respons kosong dari Gemini. finishReason:", finishReason);
-                    return res.status(500).json({
+                    return res.status(error.statusCode || 500).json({
                         error: finishReason === 'SAFETY'
                             ? "Sistem Penilaian menolak memproses konten ini (terblokir filter keamanan)."
                             : "Sistem Penilaian tidak mengembalikan hasil apa pun. Silakan coba lagi."
@@ -1198,7 +1418,7 @@ Ketentuan Output (SANGAT KETAT):
                     wasTruncated = parsed.wasTruncated || finishReason === 'MAX_TOKENS';
                 } catch (parseError) {
                     console.error("AI Error (Ranking Karya) - Gagal parsing JSON:", parseError.message);
-                    return res.status(500).json({
+                    return res.status(error.statusCode || 500).json({
                         error: "Hasil evaluasi dari sistem terlalu panjang dan terpotong sebelum selesai. Coba kurangi jumlah karya per evaluasi, atau coba lagi."
                     });
                 }
@@ -1479,7 +1699,7 @@ Ketentuan Review (SANGAT KETAT):
             case 'mentor-consultation':
             case 'mentor_consultation': {
                 if (!groq && !genAI && !openrouter) {
-                    return res.status(500).json({ error: 'Server AI belum dikonfigurasi.' });
+                    return res.status(error.statusCode || 500).json({ error: 'Server AI belum dikonfigurasi.' });
                 }
 
                 const { message, history = [], topic = 'umum', userName = 'Siswa Cendekia' } = payload;
@@ -1931,7 +2151,7 @@ Format output WAJIB JSON murni tanpa markdown:
                 let rawRes = await generateWithFallback(systemPrompt, userPrompt, 0.7, true, false);
                 let parsed = extractJSON(rawRes);
                 if (!parsed || !parsed.informasi_periode) {
-                    return res.status(500).json({ error: "Gagal menyusun data Nubar dari AI." });
+                    return res.status(error.statusCode || 500).json({ error: "Gagal menyusun data Nubar dari AI." });
                 }
                 return res.status(200).json(parsed);
             }
@@ -2889,7 +3109,7 @@ ${knowledgeContext || 'Tidak ada data spesifik. Jawablah secara natural berdasar
                 }
 
                 if (!textResponse) {
-                    return res.status(500).json({
+                    return res.status(error.statusCode || 500).json({
                         error: true,
                         reply: 'Waduh, AksaBot lagi pusing nih (Server Penuh). Coba sapa aku lagi beberapa detik lagi ya! 🙏',
                         detail: lastError?.message || 'Timeout'
@@ -3157,13 +3377,656 @@ ATURAN KETAT:
                 });
             }
 
+            // ---------------------------------------------------------
+            // [FORM 1] ADMIN: DAFTAR SEMUA FORMULIR + SINKRONISASI AUTO-EXPIRE
+            // ---------------------------------------------------------
+            case 'form-admin-list': {
+                await verifyAdminCaller(req);
+                const fb = initFormFirebase();
+                const snap = await fb.db.collection('forms').orderBy('updatedAtMs', 'desc').get();
+                const list = [];
+                for (const docSnap of snap.docs) {
+                    const raw = { id: docSnap.id, ...docSnap.data() };
+                    const synced = await syncAutoCloseIfNeeded(fb, raw);
+                    synced.effectiveLifecycle = computeFormLifecycle(synced);
+                    list.push(synced);
+                }
+                return res.status(200).json({ ok: true, forms: list });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 2] ADMIN: BUAT / SIMPAN / PUBLISH FORMULIR
+            // ---------------------------------------------------------
+            case 'form-admin-save': {
+                const adminUser = await verifyAdminCaller(req);
+                const fb = initFormFirebase();
+                const f = payload.form || {};
+
+                let slug = sanitizeSlugInput(f.slug);
+                const previousSlug = sanitizeSlugInput(f.previousSlug || '');
+
+                if (!slug) {
+                    // Kode unik acak maksimal 7 karakter (huruf & angka)
+                    for (let attempt = 0; attempt < 8; attempt++) {
+                        const cand = randomShortCode(7);
+                        const exists = await fb.db.doc(`forms/${cand.toLowerCase()}`).get();
+                        const exactCheck = await fb.db.collection('forms').where('displaySlug', '==', cand).limit(1).get();
+                        if (!exists.exists && exactCheck.empty) {
+                            slug = cand.toLowerCase();
+                            f.displaySlug = cand;
+                            break;
+                        }
+                    }
+                    if (!slug) {
+                        const fallback = randomShortCode(7);
+                        slug = fallback.toLowerCase();
+                        f.displaySlug = fallback;
+                    }
+                } else {
+                    f.displaySlug = slug;
+                }
+
+                // Cek bentrok slug dengan form berbeda
+                if (previousSlug && previousSlug !== slug) {
+                    const dupSnap = await fb.db.doc(`forms/${slug}`).get();
+                    if (dupSnap.exists) {
+                        return res.status(409).json({ error: `Tautan / kode "${f.displaySlug}" sudah dipakai formulir lain.` });
+                    }
+                }
+
+                const existingSnap = await fb.db.doc(`forms/${slug}`).get();
+                const existing = existingSnap.exists ? existingSnap.data() : null;
+                const nowMs = Date.now();
+                const startsAtMs = f.startsAt ? new Date(f.startsAt).getTime() : (Number(f.startsAtMs) || 0);
+                const expiresAtMs = f.expiresAt ? new Date(f.expiresAt).getTime() : (Number(f.expiresAtMs) || 0);
+
+                const docData = {
+                    slug,
+                    displaySlug: f.displaySlug || slug,
+                    title: String(f.title || 'Formulir Tanpa Judul').slice(0, 180),
+                    description: String(f.description || '').slice(0, 4000),
+                    headerImage: typeof f.headerImage === 'string' ? f.headerImage : '',
+                    themeColor: String(f.themeColor || '#003366').slice(0, 20),
+                    visibility: f.visibility === 'public' ? 'public' : 'link_only',
+                    status: ['active', 'inactive', 'deleted'].includes(f.status) ? f.status : 'active',
+                    startsAt: f.startsAt || '',
+                    startsAtMs: Number.isFinite(startsAtMs) ? startsAtMs : 0,
+                    expiresAt: f.expiresAt || '',
+                    expiresAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : 0,
+                    maxResponses: Math.max(0, parseInt(f.maxResponses, 10) || 0),
+                    autoClosedReason: f.status === 'active' ? '' : (f.autoClosedReason || ''),
+                    closedMessage: String(f.closedMessage || 'Formulir ini sudah ditutup atau mencapai batas responden.').slice(0, 600),
+                    confirmMessage: String(f.confirmMessage || 'Terima kasih! Jawaban Anda telah kami catat.').slice(0, 1000),
+                    collectEmail: Boolean(f.collectEmail),
+                    limitOneResponse: Boolean(f.limitOneResponse),
+                    showProgressBar: f.showProgressBar !== false,
+                    shuffleQuestions: Boolean(f.shuffleQuestions),
+                    isQuiz: Boolean(f.isQuiz),
+                    releaseScoreImmediately: f.releaseScoreImmediately !== false,
+                    ogTitle: String(f.ogTitle || '').slice(0, 150),
+                    ogDescription: String(f.ogDescription || '').slice(0, 300),
+                    ogImage: typeof f.ogImage === 'string' ? f.ogImage : '',
+                    subdomainHost: String(f.subdomainHost || 'form.edu-cendekia.my.id').trim().slice(0, 120),
+                    payment: {
+                        mode: ['none', 'qr_umum', 'mandatory'].includes(f.payment?.mode) ? f.payment.mode : 'none',
+                        title: String(f.payment?.title || 'Pembayaran Formulir').slice(0, 120),
+                        description: String(f.payment?.description || '').slice(0, 400),
+                        baseAmount: Math.max(0, Math.round(Number(f.payment?.baseAmount) || 0)),
+                        adminFeeMode: ['auto', 'fixed', 'percent', 'none'].includes(f.payment?.adminFeeMode) ? f.payment.adminFeeMode : 'auto',
+                        adminFeeValue: Math.max(0, Number(f.payment?.adminFeeValue) || 0),
+                        allowFallbackManual: f.payment?.allowFallbackManual !== false,
+                        useGlobalQris: f.payment?.useGlobalQris !== false,
+                        qrImage: typeof f.payment?.qrImage === 'string' ? f.payment.qrImage : ''
+                    },
+                    sections: Array.isArray(f.sections) ? f.sections : [],
+                    responseCount: existing ? (Number(existing.responseCount) || 0) : (Number(f.responseCount) || 0),
+                    createdByUid: existing?.createdByUid || adminUser.uid,
+                    createdByName: existing?.createdByName || adminUser.name,
+                    createdAtMs: existing?.createdAtMs || nowMs,
+                    updatedAtMs: nowMs
+                };
+
+                // Cek estimasi batas ukuran dokumen Firestore (~950 KB)
+                const approxBytes = Buffer.byteLength(JSON.stringify(docData), 'utf8');
+                if (approxBytes > 960000) {
+                    return res.status(413).json({
+                        error: `Ukuran total formulir beserta gambar base64 (${Math.round(approxBytes / 1024)} KB) melebihi batas dokumen 950 KB. Perkecil gambar atau hapus lampiran gambar berlebih.`
+                    });
+                }
+
+                await fb.db.doc(`forms/${slug}`).set(docData);
+
+                // Jika slug diganti dari formulir lama, migrasi respon & hapus slug lama
+                if (previousSlug && previousSlug !== slug) {
+                    const prevRef = fb.db.doc(`forms/${previousSlug}`);
+                    const prevResp = await prevRef.collection('responses').get();
+                    if (!prevResp.empty) {
+                        const batch = fb.db.batch();
+                        prevResp.docs.forEach((d) => batch.set(fb.db.doc(`forms/${slug}/responses/${d.id}`), d.data()));
+                        await batch.commit();
+                    }
+                    await fb.db.doc(`public_notifications/form_${previousSlug}`).delete().catch(() => {});
+                    await prevRef.delete().catch(() => {});
+                }
+
+                // Kelola Notifikasi Publik (Publik => muncul notif; Hanya Link => tidak muncul notif!)
+                const notifDocRef = fb.db.doc(`public_notifications/form_${slug}`);
+                const lifecycle = computeFormLifecycle(docData);
+                let pushResult = null;
+
+                if (docData.visibility === 'public' && lifecycle.effectiveStatus === 'active') {
+                    await notifDocRef.set({
+                        id: `form_${slug}`,
+                        slug,
+                        displaySlug: docData.displaySlug,
+                        title: docData.ogTitle || docData.title,
+                        message: docData.ogDescription || docData.description || 'Formulir publik baru Cendekia Aksara telah dibuka.',
+                        url: `/f/${docData.displaySlug || slug}`,
+                        type: 'formulir',
+                        active: true,
+                        expiresAtMs: docData.expiresAtMs || 0,
+                        createdAtMs: existing?.createdAtMs || nowMs,
+                        updatedAtMs: nowMs
+                    });
+                    if (payload.notifyPublicNow) {
+                        pushResult = await sendPublicFormPush(docData, getRequestOrigin(req));
+                    }
+                } else {
+                    await notifDocRef.delete().catch(() => {});
+                }
+
+                return res.status(200).json({ ok: true, form: docData, pushResult });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 3] ADMIN: UBAH STATUS (AKTIF / NONAKTIF / SAMPAH / HAPUS PERMANEN)
+            // ---------------------------------------------------------
+            case 'form-admin-status': {
+                await verifyAdminCaller(req);
+                const fb = initFormFirebase();
+                const slug = sanitizeSlugInput(payload.slug);
+                const nextStatus = payload.nextStatus;
+                if (!slug) return res.status(400).json({ error: 'Slug formulir wajib diisi.' });
+
+                const ref = fb.db.doc(`forms/${slug}`);
+                const snap = await ref.get();
+                if (!snap.exists) return res.status(404).json({ error: 'Formulir tidak ditemukan.' });
+
+                if (nextStatus === 'purge') {
+                    const respSnap = await ref.collection('responses').get();
+                    if (!respSnap.empty) {
+                        const batch = fb.db.batch();
+                        respSnap.docs.forEach((d) => batch.delete(d.ref));
+                        await batch.commit();
+                    }
+                    await fb.db.doc(`public_notifications/form_${slug}`).delete().catch(() => {});
+                    await ref.delete();
+                    return res.status(200).json({ ok: true, purged: slug });
+                }
+
+                const curData = snap.data() || {};
+                const upd = {
+                    status: ['active', 'inactive', 'deleted'].includes(nextStatus) ? nextStatus : 'inactive',
+                    updatedAtMs: Date.now()
+                };
+                if (upd.status === 'active') {
+                    upd.autoClosedReason = '';
+                    // Bila sebelumnya kedaluwarsa karena tanggal lewat, jangan langsung terkunci bila admin perpanjang via payload
+                    if (payload.newExpiresAt !== undefined) {
+                        upd.expiresAt = payload.newExpiresAt || '';
+                        upd.expiresAtMs = payload.newExpiresAt ? new Date(payload.newExpiresAt).getTime() : 0;
+                    }
+                } else if (upd.status === 'inactive') {
+                    upd.autoClosedReason = payload.reason || 'manual_off';
+                }
+
+                await ref.set(upd, { merge: true });
+                const merged = { ...curData, ...upd };
+
+                if (merged.visibility === 'public' && upd.status === 'active') {
+                    await fb.db.doc(`public_notifications/form_${slug}`).set({
+                        id: `form_${slug}`,
+                        slug,
+                        displaySlug: merged.displaySlug || slug,
+                        title: merged.ogTitle || merged.title,
+                        message: merged.ogDescription || merged.description || 'Formulir publik tersedia.',
+                        url: `/f/${merged.displaySlug || slug}`,
+                        type: 'formulir',
+                        active: true,
+                        expiresAtMs: merged.expiresAtMs || 0,
+                        createdAtMs: merged.createdAtMs || Date.now(),
+                        updatedAtMs: Date.now()
+                    });
+                } else {
+                    await fb.db.doc(`public_notifications/form_${slug}`).delete().catch(() => {});
+                }
+
+                return res.status(200).json({ ok: true, status: upd.status });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 4] ADMIN: AMBIL DAFTAR JAWABAN & DATA ANALITIK
+            // ---------------------------------------------------------
+            case 'form-admin-responses': {
+                await verifyAdminCaller(req);
+                const fb = initFormFirebase();
+                const slug = sanitizeSlugInput(payload.slug || req.query?.slug);
+                if (!slug) return res.status(400).json({ error: 'Slug formulir wajib diisi.' });
+
+                const rSnap = await fb.db.collection(`forms/${slug}/responses`).orderBy('submittedAtMs', 'desc').get();
+                const responses = [];
+                for (const d of rSnap.docs) {
+                    const row = { id: d.id, ...d.data() };
+                    if (row.payment?.orderId) {
+                        try {
+                            const pSnap = await fb.db.doc(`form_payments/${row.payment.orderId}`).get();
+                            if (pSnap.exists) {
+                                const pd = pSnap.data() || {};
+                                row.payment.status = pd.status || row.payment.status;
+                                row.payment.mode = pd.mode || row.payment.mode;
+                            }
+                        } catch (_) {}
+                    }
+                    responses.push(row);
+                }
+                return res.status(200).json({ ok: true, responses });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 5] ADMIN: HAPUS SATU JAWABAN / VERIFIKASI FALLBACK PEMBAYARAN
+            // ---------------------------------------------------------
+            case 'form-admin-delete-response': {
+                await verifyAdminCaller(req);
+                const fb = initFormFirebase();
+                const slug = sanitizeSlugInput(payload.slug);
+                const responseId = String(payload.responseId || '').trim();
+                if (!slug || !responseId) return res.status(400).json({ error: 'Parameter tidak lengkap.' });
+
+                const fRef = fb.db.doc(`forms/${slug}`);
+                const rRef = fRef.collection('responses').doc(responseId);
+                await fb.db.runTransaction(async (t) => {
+                    const rSnap = await t.get(rRef);
+                    if (!rSnap.exists) return;
+                    const fSnap = await t.get(fRef);
+                    const cur = fSnap.exists ? Math.max(0, Number(fSnap.data()?.responseCount) || 0) : 0;
+                    t.delete(rRef);
+                    if (fSnap.exists) {
+                        t.update(fRef, { responseCount: Math.max(0, cur - 1), updatedAtMs: Date.now() });
+                    }
+                });
+                return res.status(200).json({ ok: true });
+            }
+
+            case 'form-admin-verify-payment': {
+                await verifyAdminCaller(req);
+                const fb = initFormFirebase();
+                const slug = sanitizeSlugInput(payload.slug);
+                const responseId = String(payload.responseId || '').trim();
+                const orderId = String(payload.orderId || '').trim();
+                if (!slug || !responseId) return res.status(400).json({ error: 'Parameter wajib diisi.' });
+
+                await fb.db.doc(`forms/${slug}/responses/${responseId}`).set({
+                    payment: { status: 'paid_fallback', verifiedByAdmin: true, verifiedAtMs: Date.now() }
+                }, { merge: true });
+                if (orderId) {
+                    await fb.db.doc(`form_payments/${orderId}`).set({
+                        status: 'paid_fallback',
+                        verifiedByAdmin: true,
+                        paidAtMs: Date.now()
+                    }, { merge: true }).catch(() => {});
+                }
+                return res.status(200).json({ ok: true, status: 'PAID_FALLBACK' });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 6] PUBLIK: NOTIFIKASI FORMULIR PUBLIK & LIST HUB
+            // ---------------------------------------------------------
+            case 'form-public-notifs': {
+                const fb = initFormFirebase();
+                const nowMs = Date.now();
+                if (!fb) return res.status(200).json({ ok: true, items: [] });
+                const snap = await fb.db.collection('public_notifications').orderBy('createdAtMs', 'desc').limit(15).get();
+                const items = [];
+                for (const d of snap.docs) {
+                    const item = d.data() || {};
+                    if (item.active === false) continue;
+                    if (item.expiresAtMs && Number(item.expiresAtMs) > 0 && nowMs > Number(item.expiresAtMs)) {
+                        await d.ref.delete().catch(() => {});
+                        continue;
+                    }
+                    items.push(item);
+                }
+                return res.status(200).json({ ok: true, items });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 7] PUBLIK: AMBIL DATA FORMULIR BY SLUG
+            // ---------------------------------------------------------
+            case 'form-get': {
+                const slug = sanitizeSlugInput(payload.slug || req.query?.slug);
+                const fb = initFormFirebase();
+                if (!slug || slug === '__index__') {
+                    // Kembalikan daftar formulir publik aktif (untuk landing subdomain root)
+                    const publicList = [];
+                    if (fb) {
+                        const snap = await fb.db.collection('forms').where('visibility', '==', 'public').where('status', '==', 'active').get();
+                        for (const d of snap.docs) {
+                            const data = await syncAutoCloseIfNeeded(fb, { id: d.id, ...d.data() });
+                            const lc = computeFormLifecycle(data);
+                            if (lc.effectiveStatus === 'active') {
+                                publicList.push({
+                                    slug: data.slug,
+                                    displaySlug: data.displaySlug || data.slug,
+                                    title: data.title,
+                                    description: data.description,
+                                    headerImage: data.headerImage,
+                                    themeColor: data.themeColor,
+                                    responseCount: data.responseCount || 0,
+                                    maxResponses: data.maxResponses || 0,
+                                    expiresAt: data.expiresAt || '',
+                                    paymentMode: data.payment?.mode || 'none',
+                                    baseAmount: data.payment?.baseAmount || 0
+                                });
+                            }
+                        }
+                    }
+                    return res.status(200).json({ ok: true, mode: 'directory', publicForms: publicList });
+                }
+
+                let formObj = await getFormBySlugServer(slug);
+                if (!formObj) return res.status(404).json({ ok: false, error: 'Formulir tidak ditemukan atau tautan salah.' });
+
+                if (fb) formObj = await syncAutoCloseIfNeeded(fb, formObj);
+                const lc = computeFormLifecycle(formObj);
+
+                // Jika mode QR Umum memakai QRIS global dari settings/qris
+                if (formObj.payment?.mode === 'qr_umum' && !formObj.payment.qrImage && formObj.payment.useGlobalQris !== false) {
+                    try {
+                        const qSnap = fb ? await fb.db.doc('settings/qris').get() : null;
+                        if (qSnap && qSnap.exists && qSnap.data()?.image) {
+                            formObj.payment.qrImage = qSnap.data().image;
+                        } else {
+                            const rQris = await fetchFormDocRest('settings', 'qris');
+                            if (rQris?.image) formObj.payment.qrImage = rQris.image;
+                        }
+                    } catch (_) {}
+                }
+
+                return res.status(200).json({
+                    ok: true,
+                    lifecycle: lc,
+                    form: stripQuizAnswerKeys(formObj)
+                });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 8] PUBLIK: SUBMIT JAWABAN (+ CEK KUOTA + KUIS + PEMBAYARAN WAJIB)
+            // ---------------------------------------------------------
+            case 'form-submit': {
+                const fb = initFormFirebase();
+                if (!fb) return res.status(500).json({ error: 'Database formulir belum siap.' });
+
+                const slug = sanitizeSlugInput(payload.slug);
+                const answers = payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
+                const responderEmail = String(payload.responderEmail || '').trim().toLowerCase().slice(0, 140);
+                const deviceFingerprint = String(payload.deviceKey || '').trim().slice(0, 80);
+                const paymentOrderId = String(payload.paymentOrderId || '').trim();
+                const proofImage = typeof payload.proofImage === 'string' && payload.proofImage.startsWith('data:image/')
+                    ? payload.proofImage.slice(0, 650000)
+                    : '';
+
+                if (!slug) return res.status(400).json({ error: 'Slug formulir kosong.' });
+
+                const formRef = fb.db.doc(`forms/${slug}`);
+                const formSnap = await formRef.get();
+                if (!formSnap.exists) return res.status(404).json({ error: 'Formulir tidak ditemukan.' });
+
+                const formObj = await syncAutoCloseIfNeeded(fb, { id: formSnap.id, ...formSnap.data() });
+                const lc = computeFormLifecycle(formObj);
+                if (lc.effectiveStatus !== 'active') {
+                    return res.status(400).json({ error: formObj.closedMessage || 'Formulir ini sudah ditutup atau penuh.' });
+                }
+
+                if (formObj.collectEmail && !responderEmail) {
+                    return res.status(400).json({ error: 'Alamat email wajib diisi.' });
+                }
+
+                // Cek batas 1 pengisian per email/perangkat jika diaktifkan
+                if (formObj.limitOneResponse) {
+                    if (responderEmail) {
+                        const dupEmail = await formRef.collection('responses').where('responderEmail', '==', responderEmail).limit(1).get();
+                        if (!dupEmail.empty) {
+                            return res.status(409).json({ error: 'Anda sudah pernah mengisi formulir ini (maksimal 1 tanggapan per email).' });
+                        }
+                    } else if (deviceFingerprint) {
+                        const dupDev = await formRef.collection('responses').where('deviceKey', '==', deviceFingerprint).limit(1).get();
+                        if (!dupDev.empty) {
+                            return res.status(409).json({ error: 'Perangkat ini sudah mengirim tanggapan pada formulir ini.' });
+                        }
+                    }
+                }
+
+                // Cek pembayaran wajib
+                let paymentSummary = { mode: formObj.payment?.mode || 'none', status: 'none' };
+                if (formObj.payment?.mode === 'mandatory') {
+                    if (!paymentOrderId) {
+                        return res.status(402).json({ error: 'Formulir ini mewajibkan penyelesaian pembayaran QRIS terlebih dahulu.' });
+                    }
+                    const pSnap = await fb.db.doc(`form_payments/${paymentOrderId}`).get();
+                    if (!pSnap.exists) {
+                        return res.status(402).json({ error: 'Transaksi pembayaran tidak ditemukan. Silakan buat tagihan QRIS terlebih dahulu.' });
+                    }
+                    const pData = pSnap.data() || {};
+                    const st = String(pData.status || '').toLowerCase();
+                    if (st !== 'paid' && st !== 'paid_fallback') {
+                        return res.status(402).json({ error: 'Pembayaran belum terkonfirmasi lunas. Silakan selesaikan pembayaran QRIS atau gunakan verifikasi fallback.' });
+                    }
+                    paymentSummary = {
+                        mode: 'mandatory',
+                        orderId: paymentOrderId,
+                        status: st,
+                        baseAmount: pData.baseAmount || formObj.payment.baseAmount || 0,
+                        adminFee: pData.adminFee || 0,
+                        uniqueCode: pData.uniqueCode || 0,
+                        totalAmount: pData.amount || 0,
+                        proofImage: pData.proofImage || proofImage || ''
+                    };
+                } else if (formObj.payment?.mode === 'qr_umum') {
+                    paymentSummary = {
+                        mode: 'qr_umum',
+                        status: proofImage ? 'uploaded_optional' : 'optional_qr',
+                        proofImage
+                    };
+                }
+
+                // Hitung skor otomatis jika Mode Kuis aktif
+                let quizResult = null;
+                if (formObj.isQuiz && Array.isArray(formObj.sections)) {
+                    let earned = 0;
+                    let total = 0;
+                    const breakdown = [];
+                    for (const sec of formObj.sections) {
+                        for (const item of (sec.items || [])) {
+                            const pts = Number(item.points) || 0;
+                            const correct = Array.isArray(item.correctAnswers) ? item.correctAnswers.map(String) : [];
+                            if (pts <= 0 && correct.length === 0) continue;
+                            total += pts;
+                            const userVal = answers[item.id];
+                            let isRight = false;
+                            if (item.type === 'checkboxes') {
+                                const uArr = Array.isArray(userVal) ? userVal.map(String).sort() : [];
+                                const cArr = [...correct].sort();
+                                isRight = uArr.length > 0 && uArr.length === cArr.length && uArr.every((v, idx) => v === cArr[idx]);
+                            } else if (userVal !== undefined && userVal !== null && String(userVal).trim() !== '') {
+                                const uStr = String(userVal).trim().toLowerCase();
+                                isRight = correct.some(c => String(c).trim().toLowerCase() === uStr);
+                            }
+                            if (isRight) earned += pts;
+                            breakdown.push({
+                                itemId: item.id,
+                                label: item.title,
+                                correct: isRight,
+                                earned: isRight ? pts : 0,
+                                maxPoints: pts,
+                                correctAnswers: formObj.releaseScoreImmediately ? correct : undefined
+                            });
+                        }
+                    }
+                    quizResult = { earned, total, breakdown: formObj.releaseScoreImmediately ? breakdown : [] };
+                }
+
+                const respId = `RSP-${Date.now()}-${randomShortCode(4)}`;
+                const respRecord = {
+                    id: respId,
+                    slug,
+                    responderEmail,
+                    deviceKey: deviceFingerprint,
+                    answers,
+                    payment: paymentSummary,
+                    quizResult,
+                    submittedAtMs: Date.now(),
+                    submittedAtWib: new Date(Date.now() + 7 * 3600000).toISOString().replace('T', ' ').slice(0, 19) + ' WIB'
+                };
+
+                const respBytes = Buffer.byteLength(JSON.stringify(respRecord), 'utf8');
+                if (respBytes > 950000) {
+                    return res.status(413).json({ error: 'Ukuran lampiran foto jawaban terlalu besar. Harap pilih foto lebih kecil.' });
+                }
+
+                // Simpan respon & naikkan counter secara atomik (+ auto-close bila penuh)
+                let quotaReachedNow = false;
+                await fb.db.runTransaction(async (t) => {
+                    const freshSnap = await t.get(formRef);
+                    if (!freshSnap.exists) throw new Error('Formulir tidak tersedia.');
+                    const fd = freshSnap.data() || {};
+                    const nextCount = (Number(fd.responseCount) || 0) + 1;
+                    const maxRes = Number(fd.maxResponses) || 0;
+                    if (maxRes > 0 && (Number(fd.responseCount) || 0) >= maxRes) {
+                        throw new Error(fd.closedMessage || 'Kuota responden formulir telah penuh.');
+                    }
+                    t.set(formRef.collection('responses').doc(respId), respRecord);
+                    const formUpd = { responseCount: nextCount, updatedAtMs: Date.now() };
+                    if (maxRes > 0 && nextCount >= maxRes) {
+                        formUpd.status = 'inactive';
+                        formUpd.autoClosedReason = 'quota_full';
+                        quotaReachedNow = true;
+                    }
+                    t.update(formRef, formUpd);
+                });
+
+                if (quotaReachedNow) {
+                    await fb.db.doc(`public_notifications/form_${slug}`).delete().catch(() => {});
+                }
+
+                return res.status(200).json({
+                    ok: true,
+                    responseId: respId,
+                    confirmMessage: formObj.confirmMessage || 'Terima kasih! Jawaban Anda berhasil dikirim.',
+                    quizResult: formObj.isQuiz && formObj.releaseScoreImmediately ? quizResult : null,
+                    payment: paymentSummary
+                });
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 9] OG IMAGE BINARY DECODER (UNTUK WHATSAPP LINK PREVIEW)
+            // ---------------------------------------------------------
+            case 'form-og-image': {
+                const slug = sanitizeSlugInput(req.query?.slug);
+                if (slug && slug !== '__index__') {
+                    const formObj = await getFormBySlugServer(slug);
+                    const dataUrl = formObj?.ogImage || formObj?.headerImage || '';
+                    const m = typeof dataUrl === 'string' && dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i);
+                    if (m) {
+                        const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+                        const bin = Buffer.from(m[2], 'base64');
+                        res.setHeader('Content-Type', mime);
+                        res.setHeader('Cache-Control', 'public, max-age=300');
+                        return res.status(200).send(bin);
+                    }
+                }
+                return res.redirect(302, 'https://i.imgur.com/5Srjyo4.png');
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 10] SSR FORM VIEWER + WHATSAPP DYNAMIC OPEN GRAPH META
+            // ---------------------------------------------------------
+            case 'form-view': {
+                const rawSlug = req.query?.slug || '';
+                const slug = rawSlug === '__index__' ? '__index__' : sanitizeSlugInput(rawSlug);
+                const origin = getRequestOrigin(req);
+                const fb = initFormFirebase();
+
+                let formObj = null;
+                if (slug && slug !== '__index__') {
+                    formObj = await getFormBySlugServer(slug);
+                    if (formObj && fb) formObj = await syncAutoCloseIfNeeded(fb, formObj);
+                }
+
+                const pageTitle = formObj
+                    ? (formObj.ogTitle || formObj.title || 'Formulir Cendekia Aksara')
+                    : 'Formulir Resmi Cendekia Aksara';
+                const pageDesc = formObj
+                    ? (formObj.ogDescription || formObj.description || 'Isi formulir digital interaktif dari Cendekia Aksara dengan mudah.')
+                    : 'Pusat formulir digital, pendaftaran program, & kuis interaktif Cendekia Aksara.';
+                const cleanUrl = slug && slug !== '__index__'
+                    ? `${origin}/f/${formObj?.displaySlug || slug}`
+                    : `${origin}/formulir.html`;
+                const ogImgUrl = slug && slug !== '__index__'
+                    ? `${origin}/api/central?action=form-og-image&slug=${encodeURIComponent(slug)}`
+                    : 'https://i.imgur.com/5Srjyo4.png';
+
+                const metaTags = [
+                    `<meta name="description" content="${escapeHtmlAttr(pageDesc.slice(0, 260))}">`,
+                    `<meta property="og:type" content="website">`,
+                    `<meta property="og:site_name" content="Cendekia Aksara Formulir">`,
+                    `<meta property="og:title" content="${escapeHtmlAttr(pageTitle)}">`,
+                    `<meta property="og:description" content="${escapeHtmlAttr(pageDesc.slice(0, 260))}">`,
+                    `<meta property="og:url" content="${escapeHtmlAttr(cleanUrl)}">`,
+                    `<meta property="og:image" content="${escapeHtmlAttr(ogImgUrl)}">`,
+                    `<meta name="twitter:card" content="summary_large_image">`,
+                    `<meta name="twitter:title" content="${escapeHtmlAttr(pageTitle)}">`,
+                    `<meta name="twitter:description" content="${escapeHtmlAttr(pageDesc.slice(0, 260))}">`,
+                    `<meta name="twitter:image" content="${escapeHtmlAttr(ogImgUrl)}">`
+                ].join('\n    ');
+
+                const preloadPayload = formObj
+                    ? JSON.stringify({
+                        slug,
+                        lifecycle: computeFormLifecycle(formObj),
+                        form: stripQuizAnswerKeys(formObj)
+                    }).replace(/</g, '\\u003c')
+                    : JSON.stringify({ slug: slug || '__index__', form: null }).replace(/</g, '\\u003c');
+
+                let html = '';
+                try {
+                    const tplPath = path.join(process.cwd(), 'formulir.html');
+                    if (fs.existsSync(tplPath)) {
+                        html = fs.readFileSync(tplPath, 'utf8');
+                    }
+                } catch (_) {}
+
+                if (html) {
+                    html = html
+                        .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(pageTitle)} - Cendekia Aksara</title>`)
+                        .replace('<!-- OG_META_PLACEHOLDER -->', metaTags)
+                        .replace('<!-- PRELOADED_FORM_SCRIPT -->', `<script>window.__PRELOADED_FORM__ = ${preloadPayload};</script>`);
+                    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+                    return res.status(200).send(html);
+                }
+
+                // Fallback minimal bila template tidak ikut ter-bundle
+                res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                return res.status(200).send(`<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>${escapeHtmlAttr(pageTitle)}</title>${metaTags}<script>location.replace('/formulir.html?id=${encodeURIComponent(slug)}');</script></head><body>Memuat formulir...</body></html>`);
+            }
+
             default:
                 return res.status(404).json({ error: `Action '${action}' tidak dikenali oleh sistem API Central.` });
         }
 
     } catch (error) {
         console.error("API Central Error Breakdown:", error);
-        return res.status(500).json({
+        return res.status(error.statusCode || 500).json({
             score: 0,
             feedback: "Sistem mengalami gangguan saat memproses dari AI. Silakan coba beberapa saat lagi.",
             error: error.message
