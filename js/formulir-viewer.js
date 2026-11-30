@@ -237,8 +237,12 @@ function renderCurrentFormSection() {
                 </div>
                 <div style="margin-top:12px;">
                     <label class="fm-field-label">Unggah Bukti Scan / Transfer (Opsional — Base64)</label>
-                    <input type="file" accept="image/*" id="viewerOptionalProofFile" class="fm-input">
-                    ${optionalProofBase64 ? `<img src="${optionalProofBase64}" style="max-height:110px; border-radius:8px; margin-top:8px;">` : ''}
+                    <label class="fm-btn fm-btn-outline fm-btn-sm fm-file-pick-label" style="cursor:pointer;">
+                        <i class="fa-solid fa-image"></i>
+                        <span>${optionalProofBase64 ? 'Ganti Gambar Bukti Transfer' : 'Pilih Gambar Bukti Transfer'}</span>
+                        <input type="file" accept="image/*" id="viewerOptionalProofFile" hidden>
+                    </label>
+                    ${optionalProofBase64 ? `<img src="${optionalProofBase64}" style="max-width:100%; max-height:130px; border-radius:8px; margin-top:8px; display:block;">` : ''}
                 </div>
             </div>
         `;
@@ -271,15 +275,15 @@ function renderCurrentFormSection() {
     }
 
     const navBtnsHtml = `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-top:6px;">
-            <div>
+        <div class="fm-viewer-nav-bar">
+            <div class="fm-viewer-nav-left">
                 ${sectionHistory.length > 0 ? `
                     <button type="button" id="btnViewerPrevSec" class="fm-btn fm-btn-outline">
                         <i class="fa-solid fa-chevron-left"></i> Kembali
                     </button>
                 ` : ''}
             </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <div class="fm-viewer-nav-right">
                 <button type="button" id="btnViewerReset" class="fm-btn fm-btn-ghost fm-btn-sm">Kosongkan Formulir</button>
                 ${isLastSec ? `
                     <button type="button" id="btnViewerFinalSubmit" class="fm-btn fm-btn-primary">
@@ -701,7 +705,7 @@ async function openMandatoryPaymentPanel() {
                     <div style="display:flex; justify-content:space-between;"><span>Harga Asli Formulir:</span><strong>${formatRp(inv.baseAmount)}</strong></div>
                     <div style="display:flex; justify-content:space-between; color:#b45309;"><span>Biaya Admin Sistem:</span><strong>+ ${formatRp(inv.adminFee)}</strong></div>
                     <div style="display:flex; justify-content:space-between; color:#0284c7;"><span>Kode Unik Verifikasi:</span><strong>+ ${formatRp(inv.uniqueCode)}</strong></div>
-                    <div style="display:flex; justify-content:space-between; align-items:center; border-top:1.5px dashed #cbd5e1; margin-top:8px; padding-top:8px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-top:1.5px dashed #cbd5e1; margin-top:8px; padding-top:8px;">
                         <span style="font-weight:700;">Total Harus Dibayar:</span>
                         <div style="display:flex; align-items:center; gap:8px;">
                             <strong style="font-size:1.18rem; color:#003366;">${formatRp(inv.totalAmount)}</strong>
@@ -734,7 +738,11 @@ async function openMandatoryPaymentPanel() {
                             <div style="font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:6px;">
                                 <i class="fa-solid fa-shield"></i> Sistem Fallback Pembayaran (jika callback tertunda / mode simulasi):
                             </div>
-                            <input type="file" accept="image/*" id="viewerMandatoryProofFile" class="fm-input" style="margin-bottom:8px;">
+                            <label class="fm-btn fm-btn-outline fm-btn-sm fm-file-pick-label" style="cursor:pointer; margin-bottom:8px;">
+                                <i class="fa-solid fa-image"></i>
+                                <span id="viewerMandatoryProofLabel">Pilih Foto Bukti Bayar (Opsional)</span>
+                                <input type="file" accept="image/*" id="viewerMandatoryProofFile" hidden>
+                            </label>
                             <button type="button" id="btnFallbackConfirmPay" class="fm-btn fm-btn-gold" style="width:100%;">
                                 Konfirmasi Pembayaran via Fallback &amp; Kirim Formulir
                             </button>
@@ -760,7 +768,10 @@ async function openMandatoryPaymentPanel() {
 
         document.getElementById('viewerMandatoryProofFile')?.addEventListener('change', async (e) => {
             const f = e.target.files?.[0];
-            if (f) mandatoryProofBase64 = await compressFileToBase64(f, 840, 180000);
+            if (!f) return;
+            mandatoryProofBase64 = await compressFileToBase64(f, 840, 180000);
+            const lbl = document.getElementById('viewerMandatoryProofLabel');
+            if (lbl) lbl.textContent = `Terlampir: ${f.name.slice(0, 26)}`;
         });
 
         const verifyNow = async (silent = false) => {

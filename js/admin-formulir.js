@@ -702,9 +702,9 @@ function renderSectionsBuilder() {
         const itemsHtml = (sec.items || []).map((item, iIdx) => renderItemCard(item, sec, iIdx, multiSec, sectionJumpOptionsHtml)).join('');
 
         const afterSecHtml = (multiSec && sIdx < sections.length - 1) ? `
-            <div style="display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:4px 6px;">
+            <div class="fm-after-sec-row">
                 <span style="font-size:0.76rem; color:#475569; font-weight:700;">Setelah Bagian ${sIdx + 1}:</span>
-                <select class="fm-select" data-sec-field="afterSectionAction" data-sec-id="${sec.id}" style="width:auto; min-width:230px;">
+                <select class="fm-select fm-after-sec-select" data-sec-field="afterSectionAction" data-sec-id="${sec.id}">
                     ${sectionJumpOptionsHtml(sec.afterSectionAction || 'next')}
                 </select>
             </div>
@@ -755,7 +755,7 @@ function renderItemCard(item, sec, iIdx, multiSec, sectionJumpOptionsHtml) {
                         <span class="fm-opt-marker">${markerIcon}</span>
                         <input type="text" class="fm-input" data-opt-text="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${escHtml(opt.text)}" placeholder="Opsi ${oIdx + 1}">
                         ${canBranch ? `
-                            <select class="fm-select" data-opt-goto="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" style="width:auto; max-width:205px; font-size:0.74rem;" title="Cabang bagian bila opsi ini dipilih">
+                            <select class="fm-select fm-opt-goto-select" data-opt-goto="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" title="Cabang bagian bila opsi ini dipilih">
                                 ${sectionJumpOptionsHtml(opt.goTo || 'next')}
                             </select>
                         ` : ''}
