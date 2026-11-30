@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import dns from 'dns';
 import admin from 'firebase-admin';
 import OpenAI from 'openai';
 import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
@@ -3703,7 +3704,8 @@ ATURAN KETAT:
             // [FORM 7] PUBLIK: AMBIL DATA FORMULIR BY SLUG
             // ---------------------------------------------------------
             case 'form-get': {
-                const slug = sanitizeSlugInput(payload.slug || req.query?.slug);
+                const rawSlug = String(payload.slug || req.query?.slug || '').trim();
+                const slug = (!rawSlug || rawSlug === '__index__') ? '__index__' : sanitizeSlugInput(rawSlug);
                 const fb = initFormFirebase();
                 if (!slug || slug === '__index__') {
                     // Kembalikan daftar formulir publik aktif (untuk landing subdomain root)
@@ -3931,7 +3933,8 @@ ATURAN KETAT:
             // [FORM 9] OG IMAGE BINARY DECODER (UNTUK WHATSAPP LINK PREVIEW)
             // ---------------------------------------------------------
             case 'form-og-image': {
-                const slug = sanitizeSlugInput(req.query?.slug);
+                const rawSlug = String(req.query?.slug || '').trim();
+                const slug = (!rawSlug || rawSlug === '__index__') ? '__index__' : sanitizeSlugInput(rawSlug);
                 if (slug && slug !== '__index__') {
                     const formObj = await getFormBySlugServer(slug);
                     const dataUrl = formObj?.ogImage || formObj?.headerImage || '';
@@ -3968,9 +3971,10 @@ ATURAN KETAT:
                 const pageDesc = formObj
                     ? (formObj.ogDescription || formObj.description || 'Isi formulir digital interaktif dari Cendekia Aksara dengan mudah.')
                     : 'Pusat formulir digital, pendaftaran program, & kuis interaktif Cendekia Aksara.';
+                const isSubdomainHost = /^form\./i.test(String(req.headers['x-forwarded-host'] || req.headers.host || ''));
                 const cleanUrl = slug && slug !== '__index__'
-                    ? `${origin}/f/${formObj?.displaySlug || slug}`
-                    : `${origin}/formulir.html`;
+                    ? (isSubdomainHost ? `${origin}/${formObj?.displaySlug || slug}` : `${origin}/f/${formObj?.displaySlug || slug}`)
+                    : `${origin}/`;
                 const ogImgUrl = slug && slug !== '__index__'
                     ? `${origin}/api/central?action=form-og-image&slug=${encodeURIComponent(slug)}`
                     : 'https://i.imgur.com/5Srjyo4.png';
@@ -4018,6 +4022,110 @@ ATURAN KETAT:
                 // Fallback minimal bila template tidak ikut ter-bundle
                 res.setHeader('Content-Type', 'text/html; charset=utf-8');
                 return res.status(200).send(`<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>${escapeHtmlAttr(pageTitle)}</title>${metaTags}<script>location.replace('/formulir.html?id=${encodeURIComponent(slug)}');</script></head><body>Memuat formulir...</body></html>`);
+            }
+
+            // ---------------------------------------------------------
+            // [FORM 11] VALIDASI STATUS DNS & VERCEL SUBDOMAIN LANGSUNG
+            // ---------------------------------------------------------
+            case 'form-check-subdomain': {
+                const rawHost = String(payload.host || req.query?.host || 'form.edu-cendekia.my.id')
+                    .toLowerCase()
+                    .trim()
+                    .replace(/^https?:\/\//i, '')
+                    .replace(/\/.*$/, '');
+
+                if (!rawHost || !/^[a-z0-9.-]+$/.test(rawHost) || !rawHost.includes('.')) {
+                    return res.status(200).json({
+                        ok: true,
+                        host: rawHost,
+                        dnsOk: false,
+                        ips: [],
+                        httpOk: false,
+                        httpStatus: 0,
+                        vercelError: 'INVALID_HOST',
+                        state: 'invalid_host',
+                        recommendedMode: 'direct',
+                        message: 'Format domain/subdomain tidak valid.'
+                    });
+                }
+
+                let ips = [];
+                try {
+                    const looked = await dns.promises.lookup(rawHost, { all: true });
+                    ips = Array.isArray(looked) ? looked.map(x => x.address).filter(Boolean) : [];
+                } catch (_) {}
+                if (!ips.length) {
+                    try {
+                        ips = await dns.promises.resolve4(rawHost);
+                    } catch (_) {
+                        try {
+                            ips = await dns.promises.resolveCname(rawHost);
+                        } catch (__) {}
+                    }
+                }
+                if (!ips.length) {
+                    try {
+                        const dohRes = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(rawHost)}&type=A`, {
+                            signal: AbortSignal.timeout(4000)
+                        });
+                        const dohJson = await dohRes.json().catch(() => null);
+                        if (Array.isArray(dohJson?.Answer)) {
+                            ips = dohJson.Answer.map(a => a.data).filter(Boolean);
+                        }
+                    } catch (_) {}
+                }
+                ips = Array.from(new Set(ips));
+                const dnsOk = ips.length > 0;
+
+                let httpStatus = 0;
+                let vercelError = '';
+                let httpOk = false;
+
+                if (dnsOk) {
+                    try {
+                        const controller = new AbortController();
+                        const timer = setTimeout(() => controller.abort(), 5500);
+                        const probeRes = await fetch(`https://${rawHost}/api/central?action=form-get&slug=__index__`, {
+                            method: 'GET',
+                            redirect: 'manual',
+                            signal: controller.signal
+                        });
+                        clearTimeout(timer);
+                        httpStatus = probeRes.status;
+                        vercelError = probeRes.headers.get('x-vercel-error') || '';
+                        if (httpStatus === 200) {
+                            const j = await probeRes.json().catch(() => null);
+                            httpOk = Boolean(j && j.ok);
+                        }
+                    } catch (probeErr) {
+                        vercelError = probeErr.name === 'AbortError' ? 'TIMEOUT' : (probeErr.message || 'FETCH_ERR');
+                    }
+                }
+
+                let state = 'active';
+                let message = `Subdomain https://${rawHost} aktif dan siap dibagikan!`;
+                if (!dnsOk) {
+                    state = 'dns_not_found';
+                    message = `DNS untuk "${rawHost}" belum ditemukan. Pastikan domain menggunakan ekstensi valid (mis. form.edu-cendekia.my.id) dan CNAME/A record sudah dipasang.`;
+                } else if (!httpOk) {
+                    state = vercelError === 'DEPLOYMENT_NOT_FOUND' ? 'vercel_domain_unattached' : 'http_unreachable';
+                    message = vercelError === 'DEPLOYMENT_NOT_FOUND'
+                        ? `DNS ${rawHost} sudah mengarah ke Vercel (${ips[0] || ''}), tetapi subdomain ini BELUM dipasangkan ke Project Vercel Anda (Settings -> Domains). Gunakan link langsung /f/... terlebih dahulu agar selalu bisa dibuka responden.`
+                        : `Subdomain ${rawHost} belum merespons endpoint Formulir (HTTP ${httpStatus || vercelError}). Gunakan link aktif langsung /f/... agar responden tetap bisa mengakses.`;
+                }
+
+                return res.status(200).json({
+                    ok: true,
+                    host: rawHost,
+                    dnsOk,
+                    ips,
+                    httpOk,
+                    httpStatus,
+                    vercelError,
+                    state,
+                    recommendedMode: httpOk ? 'subdomain' : 'direct',
+                    message
+                });
             }
 
             default:

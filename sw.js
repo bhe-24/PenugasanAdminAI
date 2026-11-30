@@ -12,7 +12,7 @@ try {
     console.warn("[SW] OneSignal SDK bypass (offline/unreachable):", e);
 }
 
-const CACHE_NAME = 'cendekia-cache-v3.3';
+const CACHE_NAME = 'cendekia-cache-v3.4';
 const USER_STATE_CACHE = 'cendekia-user-state-v1';
 
 function getAssetsUrl() {

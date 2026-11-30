@@ -39,6 +39,19 @@ let activeRespSubView = 'summary';
 let activeIndividualIdx = 0;
 let activeCharts = [];
 let shareModalTargetForm = null;
+const subdomainHealthCache = new Map();
+const subdomainPendingMap = new Map();
+let lastCheckedSubdomainHost = '';
+let subdomainTypingTimer = null;
+
+function normalizeSubdomainHostInput(raw) {
+    return String(raw || 'form.edu-cendekia.my.id')
+        .trim()
+        .replace(/^https?:\/\//i, '')
+        .split('/')[0]
+        .replace(/\/+$/, '')
+        .toLowerCase();
+}
 
 // -------------------- UTILITIES --------------------
 
@@ -157,6 +170,148 @@ async function callCentralApi(action, body = {}) {
         throw err;
     }
     return data;
+}
+
+function renderSubdomainHealthBox(info, hostLabel) {
+    const box = document.getElementById('subdomainHealthBox');
+    if (!box) return;
+    const host = normalizeSubdomainHostInput(hostLabel || info?.host || 'form.edu-cendekia.my.id');
+    if (!info) {
+        box.style.background = '#f8fafc';
+        box.style.borderColor = '#cbd5e1';
+        box.style.color = '#475569';
+        box.innerHTML = `<i class="fa-solid fa-spinner fa-spin" style="margin-right:6px;"></i> Memeriksa DNS &amp; koneksi HTTPS Vercel untuk <strong>${escHtml(host)}</strong>...`;
+        return;
+    }
+    if (info.httpOk) {
+        box.style.background = '#ecfdf5';
+        box.style.borderColor = '#86efac';
+        box.style.color = '#166534';
+        box.innerHTML = `
+            <div><strong><i class="fa-solid fa-circle-check"></i> Subdomain Aktif &amp; Siap Pakai</strong> (HTTP ${escHtml(info.httpStatus)})</div>
+            <div style="margin-top:4px;">${escHtml(info.message || `https://${host}/<kode> dapat langsung dibuka publik.`)}</div>
+            ${Array.isArray(info.ips) && info.ips.length ? `<div class="fm-helper" style="color:#15803d; margin-top:4px;">DNS Vercel: ${escHtml(info.ips.join(', '))}</div>` : ''}
+        `;
+    } else {
+        box.style.background = '#fff7ed';
+        box.style.borderColor = '#fdba74';
+        box.style.color = '#9a3412';
+        const dnsBadge = info.dnsOk
+            ? `<span style="color:#15803d; font-weight:700;">DNS Valid (${escHtml((info.ips || []).join(', '))})</span>`
+            : `<span style="color:#b91c1c; font-weight:700;">DNS Belum Mengarah ke Vercel</span>`;
+        box.innerHTML = `
+            <div><strong><i class="fa-solid fa-triangle-exclamation"></i> Subdomain Belum Siap Pakai</strong> (${dnsBadge})</div>
+            <div style="margin-top:4px;">${escHtml(info.message || `Domain ${host} belum terpasang di Vercel Project Domains.`)}</div>
+            <div style="margin-top:6px; font-size:0.78rem; background:#ffffff; padding:6px 8px; border-radius:8px; border:1px solid #fed7aa; color:#7c2d12;">
+                <i class="fa-solid fa-circle-check" style="color:#059669;"></i> <strong>Aman:</strong> Tombol <em>Bagikan</em> otomatis memilih <strong>Tautan Aktif Langsung (<code>/f/...</code>)</strong> selama subdomain belum aktif di Vercel agar link selalu bisa dibuka responden.
+            </div>
+        `;
+    }
+}
+
+function updateShareModeLabelsAndNotice(hostRaw, healthInfo) {
+    const host = normalizeSubdomainHostInput(hostRaw);
+    const selectEl = document.getElementById('shareUrlModeSelect');
+    const noticeEl = document.getElementById('shareSubdomainStatusNotice');
+    if (!selectEl) return;
+
+    const directOpt = selectEl.querySelector('option[value="direct"]');
+    const subOpt = selectEl.querySelector('option[value="subdomain"]');
+    if (directOpt) {
+        directOpt.textContent = 'Domain Utama — Siap Dibuka Langsung (/f/kode)';
+    }
+    if (subOpt) {
+        if (healthInfo?.httpOk) {
+            subOpt.textContent = `Subdomain Pendek — Aktif (${host}/kode)`;
+        } else if (healthInfo) {
+            subOpt.textContent = `Subdomain (${host}) — Belum Aktif di Vercel`;
+        } else {
+            subOpt.textContent = `Subdomain Pendek (${host}/kode)`;
+        }
+    }
+
+    if (!noticeEl) return;
+    if (selectEl.value === 'subdomain') {
+        noticeEl.style.display = 'block';
+        if (healthInfo?.httpOk) {
+            noticeEl.style.background = '#ecfdf5';
+            noticeEl.style.borderColor = '#86efac';
+            noticeEl.style.color = '#166534';
+            noticeEl.innerHTML = `<i class="fa-solid fa-circle-check"></i> Subdomain <strong>${escHtml(host)}</strong> tervalidasi aktif (HTTP ${escHtml(healthInfo.httpStatus)}) dan siap diakses siapa saja.`;
+        } else if (healthInfo) {
+            noticeEl.style.background = '#fff7ed';
+            noticeEl.style.borderColor = '#fdba74';
+            noticeEl.style.color = '#9a3412';
+            noticeEl.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> <strong>Peringatan:</strong> ${escHtml(healthInfo.message || `Subdomain ${host} belum terpasang di Vercel Project Domains.`)} Pilih <strong>Domain Utama (/f/kode)</strong> agar responden tidak mendapat error 404.`;
+        } else {
+            noticeEl.style.background = '#f8fafc';
+            noticeEl.style.borderColor = '#cbd5e1';
+            noticeEl.style.color = '#475569';
+            noticeEl.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Sedang memvalidasi status HTTPS <strong>${escHtml(host)}</strong>...`;
+        }
+    } else {
+        noticeEl.style.display = 'block';
+        noticeEl.style.background = '#f0fdf4';
+        noticeEl.style.borderColor = '#bbf7d0';
+        noticeEl.style.color = '#166534';
+        noticeEl.innerHTML = `<i class="fa-solid fa-circle-check"></i> Menggunakan tautan langsung yang terjamin aktif di <strong>${escHtml(window.location.origin)}/f/...</strong>.`;
+    }
+}
+
+async function validateSubdomainHost(hostRaw, forceRefresh = false) {
+    const host = normalizeSubdomainHostInput(hostRaw);
+    if (!host) return null;
+    lastCheckedSubdomainHost = host;
+
+    if (!forceRefresh && subdomainHealthCache.has(host)) {
+        const cached = subdomainHealthCache.get(host);
+        renderSubdomainHealthBox(cached, host);
+        updateShareModeLabelsAndNotice(host, cached);
+        return cached;
+    }
+
+    renderSubdomainHealthBox(null, host);
+    if (!forceRefresh && subdomainPendingMap.has(host)) {
+        return subdomainPendingMap.get(host);
+    }
+
+    const btn = document.getElementById('btnValidateSubdomain');
+    if (btn) btn.disabled = true;
+
+    const job = (async () => {
+        try {
+            const res = await callCentralApi('form-check-subdomain', { host });
+            subdomainHealthCache.set(host, res);
+            return res;
+        } catch (err) {
+            return {
+                ok: false,
+                host,
+                dnsOk: false,
+                httpOk: false,
+                httpStatus: 0,
+                vercelError: '',
+                state: 'check_error',
+                recommendedMode: 'direct',
+                message: `Pemeriksaan langsung gagal (${err.message || 'offline'}). Gunakan tautan langsung /f/<kode> agar tetap aman.`
+            };
+        } finally {
+            if (btn) btn.disabled = false;
+            subdomainPendingMap.delete(host);
+        }
+    })();
+
+    subdomainPendingMap.set(host, job);
+    const result = await job;
+
+    const inputEl = document.getElementById('cfgSubdomainHost');
+    if (!inputEl || normalizeSubdomainHostInput(inputEl.value) === host) {
+        renderSubdomainHealthBox(result, host);
+        const waDomainEl = document.getElementById('waSimDomain');
+        if (waDomainEl) waDomainEl.textContent = result.httpOk ? host : window.location.host;
+    }
+    updateShareModeLabelsAndNotice(host, result);
+    return result;
 }
 
 function getEffectiveStatus(formObj) {
@@ -648,13 +803,17 @@ function refreshPaymentPanelsAndPreviews() {
 
     const rawSlug = sanitizeSlug(document.getElementById('cfgSlug').value);
     const previewSlug = rawSlug || activeForm.displaySlug || 'kode7x';
-    const subHost = (document.getElementById('cfgSubdomainHost').value || 'form.edu-cendekia.my.id').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const subHost = normalizeSubdomainHostInput(document.getElementById('cfgSubdomainHost').value);
     const origin = window.location.origin;
     const directUrl = `${origin}/f/${previewSlug}`;
     const subUrl = `https://${subHost}/${previewSlug}`;
+    const health = subdomainHealthCache.get(subHost) || null;
 
     document.getElementById('previewDirectUrl').textContent = directUrl;
     document.getElementById('previewSubdomainUrl').textContent = subUrl;
+    if (health) {
+        renderSubdomainHealthBox(health, subHost);
+    }
 
     // Live WhatsApp Simulator
     const ogT = document.getElementById('cfgOgTitle').value.trim() || activeForm.title || 'Formulir Cendekia';
@@ -664,8 +823,8 @@ function refreshPaymentPanelsAndPreviews() {
     document.getElementById('waSimTitle').textContent = ogT;
     document.getElementById('waSimDesc').textContent = ogD;
     document.getElementById('waSimImg').src = ogI;
-    document.getElementById('waSimDomain').textContent = subHost;
-    document.getElementById('waSimUrlText').textContent = directUrl;
+    document.getElementById('waSimDomain').textContent = health?.httpOk ? subHost : window.location.host;
+    document.getElementById('waSimUrlText').textContent = health?.httpOk ? subUrl : directUrl;
 }
 
 function renderSectionsBuilder() {
@@ -941,6 +1100,7 @@ function switchEditorSubtab(tabName) {
         loadAndRenderResponses();
     } else if (tabName === 'settings') {
         refreshPaymentPanelsAndPreviews();
+        validateSubdomainHost(document.getElementById('cfgSubdomainHost')?.value || 'form.edu-cendekia.my.id', false);
     }
 }
 
@@ -1657,9 +1817,15 @@ function openShareModal(formObj) {
     document.getElementById('shareModalTitle').textContent = formObj.title || 'Formulir Cendekia';
     document.getElementById('shareModal').classList.add('open');
 
+    const subHost = normalizeSubdomainHostInput(formObj.subdomainHost);
+    const selectEl = document.getElementById('shareUrlModeSelect');
+    const cachedHealth = subdomainHealthCache.get(subHost) || null;
+    selectEl.value = cachedHealth?.httpOk ? 'subdomain' : 'direct';
+    let userChangedMode = false;
+
     const updateQr = () => {
-        const mode = document.getElementById('shareUrlModeSelect').value;
-        const subHost = (formObj.subdomainHost || 'form.edu-cendekia.my.id').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+        const mode = selectEl.value;
+        updateShareModeLabelsAndNotice(subHost, subdomainHealthCache.get(subHost) || null);
         const url = mode === 'subdomain'
             ? `https://${subHost}/${formObj.displaySlug || slug}`
             : `${window.location.origin}/f/${formObj.displaySlug || slug}`;
@@ -1725,8 +1891,24 @@ function openShareModal(formObj) {
         }, 60);
     };
 
-    document.getElementById('shareUrlModeSelect').onchange = updateQr;
+    selectEl.onchange = () => {
+        userChangedMode = true;
+        updateQr();
+    };
     updateQr();
+    validateSubdomainHost(subHost, false).then((fresh) => {
+        if (!document.getElementById('shareModal').classList.contains('open')) return;
+        updateShareModeLabelsAndNotice(subHost, fresh);
+        if (!userChangedMode) {
+            const desiredMode = fresh?.httpOk ? 'subdomain' : 'direct';
+            if (selectEl.value !== desiredMode) {
+                selectEl.value = desiredMode;
+                updateQr();
+                return;
+            }
+        }
+        updateShareModeLabelsAndNotice(subHost, fresh);
+    });
 }
 
 // -------------------- EVENT DELEGATION & BOOTSTRAP --------------------
@@ -2008,6 +2190,18 @@ function bindEvents() {
         document.getElementById(id).addEventListener('input', refreshPaymentPanelsAndPreviews);
         document.getElementById(id).addEventListener('change', refreshPaymentPanelsAndPreviews);
     });
+    document.getElementById('cfgSubdomainHost')?.addEventListener('input', () => {
+        clearTimeout(subdomainTypingTimer);
+        subdomainTypingTimer = setTimeout(() => {
+            validateSubdomainHost(document.getElementById('cfgSubdomainHost').value, false);
+        }, 600);
+    });
+    document.getElementById('cfgSubdomainHost')?.addEventListener('change', () => {
+        validateSubdomainHost(document.getElementById('cfgSubdomainHost').value, false);
+    });
+    document.getElementById('btnValidateSubdomain')?.addEventListener('click', () => {
+        validateSubdomainHost(document.getElementById('cfgSubdomainHost').value, true);
+    });
     document.getElementById('cfgIsQuiz').addEventListener('change', (e) => {
         activeForm.isQuiz = e.target.checked;
         renderSectionsBuilder();
@@ -2067,7 +2261,34 @@ function bindEvents() {
         Swal.fire({ icon: 'success', title: 'Tautan Disalin!', text, timer: 1400, showConfirmButton: false });
     };
     document.getElementById('btnCopyDirectUrl').addEventListener('click', () => copyTxt(document.getElementById('previewDirectUrl').textContent));
-    document.getElementById('btnCopySubdomainUrl').addEventListener('click', () => copyTxt(document.getElementById('previewSubdomainUrl').textContent));
+    document.getElementById('btnCopySubdomainUrl').addEventListener('click', async () => {
+        const subUrl = document.getElementById('previewSubdomainUrl').textContent;
+        const subHost = normalizeSubdomainHostInput(document.getElementById('cfgSubdomainHost')?.value);
+        const health = subdomainHealthCache.get(subHost) || await validateSubdomainHost(subHost, false);
+        try { await navigator.clipboard.writeText(subUrl); } catch (_) {}
+        if (health?.httpOk) {
+            Swal.fire({ icon: 'success', title: 'Tautan Subdomain Disalin!', text: subUrl, timer: 1600, showConfirmButton: false });
+        } else {
+            const directUrl = document.getElementById('previewDirectUrl').textContent;
+            Swal.fire({
+                icon: 'warning',
+                title: 'Disalin, Tapi Subdomain Belum Aktif',
+                html: `<div style="font-size:0.9rem;text-align:left;line-height:1.5;">
+                    Tautan <code>${escHtml(subUrl)}</code> disalin, tetapi <strong>${escHtml(subHost)}</strong> belum terpasang di Vercel Project Domains (masih 404 saat dibuka).<br><br>
+                    Untuk dibagikan sekarang, gunakan tautan aktif:<br>
+                    <code>${escHtml(directUrl)}</code>
+                </div>`,
+                confirmButtonText: 'Salin Tautan Aktif (/f/...)',
+                showCancelButton: true,
+                cancelButtonText: 'Tutup'
+            }).then(async (r) => {
+                if (r.isConfirmed) {
+                    try { await navigator.clipboard.writeText(directUrl); } catch (_) {}
+                    Swal.fire({ icon: 'success', title: 'Tautan Aktif Disalin!', text: directUrl, timer: 1400, showConfirmButton: false });
+                }
+            });
+        }
+    });
     document.getElementById('btnCopyShareUrl').addEventListener('click', () => copyTxt(document.getElementById('shareUrlDisplay').value));
 
     document.getElementById('btnCloseShareModal').addEventListener('click', () => document.getElementById('shareModal').classList.remove('open'));
