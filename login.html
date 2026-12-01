@@ -712,6 +712,26 @@
         let isLoggingIn = false;
         let isRegistering = false; // true selama proses daftar / menunggu verifikasi kode, supaya onAuthStateChanged tidak ikut campur
 
+        function isAdminEmail(email) {
+            const e = String(email || '').trim().toLowerCase();
+            if (!e) return false;
+            if (e === ADMIN_EMAIL) return true;
+            const at = e.indexOf('@');
+            if (at < 1) return false;
+            const local = e.slice(0, at);
+            const domain = e.slice(at + 1);
+            if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+            return local === 'admin'
+                || /^admin([._+-]|\d|$)/.test(local)
+                || /(^|[._+-])admin(\d*)$/.test(local)
+                || local === 'superadmin';
+        }
+
+        function isCorporateAcIdEmail(email) {
+            const e = String(email || '').trim().toLowerCase();
+            return e.endsWith('@ac.id') || /\.ac\.id$/.test(e);
+        }
+
         // ==========================================
         // EMAILJS - KIRIM KODE VERIFIKASI
         // ==========================================
@@ -798,6 +818,20 @@
         generateCaptcha();
         document.getElementById('btn-refresh-captcha').addEventListener('click', generateCaptcha);
 
+        const usernameEl = document.getElementById('username');
+        const captchaGroupEl = document.querySelector('.captcha-group');
+        const captchaInputEl = document.getElementById('captcha-input');
+        function syncCaptchaVisibilityForEmail(rawEmail) {
+            const adminBypass = isAdminEmail(rawEmail);
+            if (captchaGroupEl) captchaGroupEl.style.display = adminBypass ? 'none' : '';
+            if (captchaInputEl) captchaInputEl.required = !adminBypass;
+        }
+        if (usernameEl) {
+            usernameEl.addEventListener('input', () => syncCaptchaVisibilityForEmail(usernameEl.value));
+            usernameEl.addEventListener('change', () => syncCaptchaVisibilityForEmail(usernameEl.value));
+            syncCaptchaVisibilityForEmail(usernameEl.value);
+        }
+
 
         // ==========================================
         // UTILITAS & ROUTING
@@ -881,9 +915,9 @@
         }
 
         function routeUser(data, email) {
-            const role = data.role || 'siswa';
-            if (role === 'admin' || email === ADMIN_EMAIL) return 'admin/index.html';
-            if (role === 'pengajar' || email.endsWith('@ac.id')) return 'pengajar/index.html';
+            const role = String(data?.role || 'siswa').toLowerCase();
+            if (role === 'admin' || isAdminEmail(email)) return 'admin/index.html';
+            if (role === 'pengajar' || isCorporateAcIdEmail(email)) return 'pengajar/index.html';
 
             const isExpired = data.membershipExpiresAt && Date.now() > new Date(data.membershipExpiresAt).getTime();
             if (!isExpired) {
@@ -897,18 +931,27 @@
 
         function persistUserSession(user, data) {
             try {
+                const emailNow = String(user?.email || data?.email || '').trim().toLowerCase();
+                const isAdminAcc = isAdminEmail(emailNow) || String(data?.role || '').toLowerCase() === 'admin';
+                const isTeacherAcc = !isAdminAcc && (String(data?.role || '').toLowerCase() === 'pengajar' || isCorporateAcIdEmail(emailNow));
+                const resolvedRole = isAdminAcc ? 'admin' : (isTeacherAcc ? 'pengajar' : (data?.role || 'siswa'));
+
                 const photo = data.photoURL || data.photo || user.photoURL || '';
-                const is5k = isPaid5kAccount(data);
-                const is10k = isPaid10kAccount(data);
-                const isPro = isPaidProAccount(data);
-                const pkgId = is5k ? '5k' : (is10k ? '10k' : (isPro ? (data.packageId || '15k') : 'free'));
-                const resolvedTier = is5k
-                    ? 'Member 5K'
-                    : (is10k ? 'Member 10K' : (isPro ? (data.tier || data.packageName || 'Member Pro') : 'Member Free'));
+                const is5k = !isAdminAcc && !isTeacherAcc && isPaid5kAccount(data);
+                const is10k = !isAdminAcc && !isTeacherAcc && isPaid10kAccount(data);
+                const isPro = !isAdminAcc && !isTeacherAcc && isPaidProAccount(data);
+                const pkgId = isAdminAcc
+                    ? 'admin'
+                    : (isTeacherAcc ? 'pengajar' : (is5k ? '5k' : (is10k ? '10k' : (isPro ? (data.packageId || '15k') : 'free'))));
+                const resolvedTier = isAdminAcc
+                    ? 'Administrator'
+                    : (isTeacherAcc
+                        ? 'Pengajar'
+                        : (is5k ? 'Member 5K' : (is10k ? 'Member 10K' : (isPro ? (data.tier || data.packageName || 'Member Pro') : 'Member Free'))));
 
                 const sessionObj = {
                     uid: user.uid,
-                    name: data.name || user.displayName || 'Siswa Cendekia',
+                    name: data.name || user.displayName || (isAdminAcc ? 'Super Administrator' : 'Siswa Cendekia'),
                     email: user.email,
                     photoURL: photo,
                     photo: photo,
@@ -916,7 +959,7 @@
                     alamat: data.alamat || '',
                     tanggalLahir: data.tanggalLahir || '',
                     bioSingkat: data.bioSingkat || '',
-                    role: data.role || 'siswa',
+                    role: resolvedRole,
                     semester: parseInt(data.semester) || 1,
                     ips: data.ips || 0,
                     status: data.status || 'active',
@@ -940,6 +983,12 @@
                 localStorage.setItem('user_package', pkgId);
                 if (photo) localStorage.setItem('user_photo', photo);
 
+                if (isAdminAcc || isTeacherAcc) {
+                    // Jangan pernah simpan sesi admin/pengajar sebagai Member Free
+                    localStorage.removeItem('cendekia_free_user');
+                    return;
+                }
+
                 // Sinkronkan juga ke storage utama portal member agar tidak bentrok dengan akun sebelumnya
                 const prevRaw = localStorage.getItem('cendekia_free_user');
                 let mergedMember = { ...sessionObj };
@@ -961,8 +1010,8 @@
         }
 
         function resolveInitialRole(email) {
-            if (email === ADMIN_EMAIL) return 'admin';
-            if (email.endsWith('@ac.id')) return 'pengajar';
+            if (isAdminEmail(email)) return 'admin';
+            if (isCorporateAcIdEmail(email)) return 'pengajar';
             return 'siswa';
         }
 
@@ -1041,9 +1090,8 @@
                     if (snap.exists()) {
                         const data = snap.data();
 
-                        // Kalau akun ini belum verifikasi kode (dan bukan email korporat @ac.id),
-                        // arahkan ke halaman verifikasi, jangan sign-out diam-diam.
-                        const needsVerification = !user.email.endsWith('@ac.id') && data.emailVerified === false;
+                        // Akun kategori admin@ac.id atau korporat @ac.id bebas verifikasi kode
+                        const needsVerification = !isAdminEmail(user.email) && !isCorporateAcIdEmail(user.email) && data.emailVerified === false;
                         if (needsVerification) {
                             hideLoading();
                             isRegistering = true;
@@ -1051,14 +1099,16 @@
                             return;
                         }
                         
-                        // Validasi update role otomatis untuk admin/guru
-                        if (user.email === ADMIN_EMAIL && data.role !== 'admin') {
-                            await setDoc(doc(db, 'users', user.uid), { role: 'admin' }, { merge: true });
+                        // Validasi & sinkronisasi role otomatis untuk seluruh kategori admin@ac.id dan guru @ac.id
+                        if (isAdminEmail(user.email) && (data.role !== 'admin' || data.emailVerified !== true)) {
+                            await setDoc(doc(db, 'users', user.uid), { role: 'admin', emailVerified: true }, { merge: true }).catch(() => {});
                             data.role = 'admin';
+                            data.emailVerified = true;
                         }
-                        if (user.email !== ADMIN_EMAIL && user.email.endsWith('@ac.id') && data.role !== 'pengajar' && data.role !== 'admin') {
-                            await setDoc(doc(db, 'users', user.uid), { role: 'pengajar' }, { merge: true });
+                        if (!isAdminEmail(user.email) && isCorporateAcIdEmail(user.email) && data.role !== 'pengajar' && data.role !== 'admin') {
+                            await setDoc(doc(db, 'users', user.uid), { role: 'pengajar', emailVerified: true }, { merge: true }).catch(() => {});
                             data.role = 'pengajar';
+                            data.emailVerified = true;
                         }
                         await normalizeMembershipExpiry(user.uid, data);
                         persistUserSession(user, data);
@@ -1085,19 +1135,21 @@
         document.getElementById('login-form').onsubmit = async (e) => {
             e.preventDefault();
             
-            // 1. Validasi CAPTCHA (case-insensitive)
-            const inputCaptcha = document.getElementById('captcha-input').value;
-            if (inputCaptcha.toLowerCase() !== currentCaptchaText.toLowerCase()) {
-                Swal.fire({ icon: 'error', title: 'Kode Salah', text: 'Karakter keamanan yang Anda masukkan tidak sesuai gambar.', confirmButtonColor: '#dc3545' });
-                generateCaptcha(); 
-                return;
+            const email = document.getElementById('username').value.trim().toLowerCase();
+            const pass  = document.getElementById('password').value;
+
+            // 1. Validasi CAPTCHA (dikecualikan untuk kategori admin@ac.id agar masuk instan tanpa hambatan verifikasi)
+            if (!isAdminEmail(email)) {
+                const inputCaptcha = document.getElementById('captcha-input').value;
+                if (inputCaptcha.toLowerCase() !== currentCaptchaText.toLowerCase()) {
+                    Swal.fire({ icon: 'error', title: 'Kode Salah', text: 'Karakter keamanan yang Anda masukkan tidak sesuai gambar.', confirmButtonColor: '#dc3545' });
+                    generateCaptcha(); 
+                    return;
+                }
             }
 
             showLoading('Memeriksa Kredensial...');
             isLoggingIn = true;
-            
-            const email = document.getElementById('username').value.trim();
-            const pass  = document.getElementById('password').value;
             
             try {
                 const userCredential = await signInWithEmailAndPassword(auth, email, pass);
@@ -1109,12 +1161,23 @@
 
                 if (!data) {
                     const role = resolveInitialRole(user.email);
-                    data = { name: user.email, email: user.email, role, semester: 1, ips: 0, status: 'active', emailVerified: true, createdAt: new Date().toISOString() };
+                    data = { name: isAdminEmail(user.email) ? 'Super Administrator' : user.email, email: user.email, role, semester: 1, ips: 0, status: 'active', emailVerified: true, createdAt: new Date().toISOString() };
                     await setDoc(doc(db, 'users', user.uid), data);
                 }
 
-                // 2. WAJIB VERIFIKASI KODE (KECUALI EMAIL KORPORAT @ac.id)
-                const needsVerification = !email.endsWith('@ac.id') && data.emailVerified === false;
+                // Pastikan seluruh bentuk akun kategori admin@ac.id langsung berstatus admin & lolos verifikasi
+                if (isAdminEmail(user.email) && (data.role !== 'admin' || data.emailVerified !== true)) {
+                    await setDoc(doc(db, 'users', user.uid), { role: 'admin', emailVerified: true }, { merge: true }).catch(() => {});
+                    data.role = 'admin';
+                    data.emailVerified = true;
+                } else if (!isAdminEmail(user.email) && isCorporateAcIdEmail(user.email) && data.role !== 'pengajar' && data.role !== 'admin') {
+                    await setDoc(doc(db, 'users', user.uid), { role: 'pengajar', emailVerified: true }, { merge: true }).catch(() => {});
+                    data.role = 'pengajar';
+                    data.emailVerified = true;
+                }
+
+                // 2. WAJIB VERIFIKASI KODE (KECUALI EMAIL KORPORAT @ac.id & KATEGORI admin@ac.id)
+                const needsVerification = !isAdminEmail(user.email) && !isCorporateAcIdEmail(user.email) && data.emailVerified === false;
 
                 if (needsVerification) {
                     isLoggingIn = false;

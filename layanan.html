@@ -683,23 +683,35 @@
     
         // Cek sesi lokal bila user sudah login untuk menyesuaikan ikon akun
         try {
-            const userSession = localStorage.getItem('cendekia_user') || localStorage.getItem('user_status');
-            const userPkg = localStorage.getItem('user_package') || 'free';
+            const rawUser = localStorage.getItem('cendekia_user');
+            let parsedUser = null;
+            try { parsedUser = rawUser ? JSON.parse(rawUser) : null; } catch (_) {}
+            const userSession = rawUser || localStorage.getItem('user_status');
+            const userPkg = (localStorage.getItem('user_package') || parsedUser?.packageId || 'free').toLowerCase();
+            const userEmail = String(parsedUser?.email || '').trim().toLowerCase();
+            const userRole = String(parsedUser?.role || '').toLowerCase();
+            const isAdminEmail = userEmail === 'admin@ac.id' || (
+                (userEmail.endsWith('@ac.id') || /\.ac\.id$/.test(userEmail)) &&
+                (/^admin([._+-]|\d|$)/.test(userEmail.split('@')[0]) || /(^|[._+-])admin(\d*)$/.test(userEmail.split('@')[0]) || userEmail.split('@')[0] === 'superadmin')
+            );
             if (userSession) {
                 const navAcc = document.getElementById('navAccountItem');
                 const navText = document.getElementById('navAccountText');
                 const headerAuthBtn = document.getElementById('headerAuthBtn');
                 
                 let targetUrl = '/mem-free/';
-                if (userPkg === '5k' || userPkg === 'mem-5k') targetUrl = '/mem-5k/';
+                let btnLabel = 'Ruang Belajar';
+                if (userRole === 'admin' || isAdminEmail || userPkg === 'admin') { targetUrl = '/admin/index.html'; btnLabel = 'Portal Admin'; }
+                else if (userRole === 'pengajar' || userPkg === 'pengajar') { targetUrl = '/pengajar/index.html'; btnLabel = 'Portal Pengajar'; }
+                else if (userPkg === '5k' || userPkg === 'mem-5k') targetUrl = '/mem-5k/';
                 else if (userPkg === '10k' || userPkg === 'mem-10k') targetUrl = '/mem-10k/';
                 else if (userPkg === '15k' || userPkg === 'mem-pro' || userPkg === 'pro') targetUrl = '/mem-pro/';
                 else if (userPkg === 'kelas') targetUrl = '/dashboard/index.html';
 
-                if (navText) navText.textContent = 'Ruang Belajar';
+                if (navText) navText.textContent = btnLabel;
                 if (navAcc) navAcc.href = targetUrl;
                 if (headerAuthBtn) {
-                    headerAuthBtn.innerHTML = '<i class="fa-solid fa-circle-user"></i> <span>Ruang Belajar</span>';
+                    headerAuthBtn.innerHTML = `<i class="fa-solid fa-circle-user"></i> <span>${btnLabel}</span>`;
                     headerAuthBtn.href = targetUrl;
                 }
             }

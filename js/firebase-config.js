@@ -19,40 +19,51 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
 
+function isAdminCategoryEmail(email) {
+    const e = String(email || '').trim().toLowerCase();
+    if (!e) return false;
+    if (e === 'admin@ac.id') return true;
+    const at = e.indexOf('@');
+    if (at < 1) return false;
+    const local = e.slice(0, at);
+    const domain = e.slice(at + 1);
+    if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+    return local === 'admin'
+        || /^admin([._+-]|\d|$)/.test(local)
+        || /(^|[._+-])admin(\d*)$/.test(local)
+        || local === 'superadmin';
+}
+
 // --- FUNGSI CEK HAK AKSES (GATEKEEPER) ---
 async function checkAuth(roleRequired) {
     return new Promise((resolve) => {
         onAuthStateChanged(auth, async (user) => {
             // 1. Jika User Tidak Login
             if (!user) {
-                // Simpan URL tujuan biar nanti bisa balik lagi (opsional)
                 sessionStorage.setItem('redirect_after_login', window.location.href);
-                
-                // Arahkan ke halaman login utama (keluar dari folder)
-                // Kita cek kedalaman folder biar path-nya benar
-                const path = window.location.pathname;
-                const isDeep = path.split('/').length > 2; 
-                window.location.href = isDeep ? '../index.html' : 'index.html';
-                
+                window.location.href = '/login.html';
                 resolve(null);
                 return;
             }
 
             try {
-                // 2. Ambil Data User dari Database
+                const emailIsAdmin = isAdminCategoryEmail(user.email);
                 const docSnap = await getDoc(doc(db, "users", user.uid));
-                
-                if (docSnap.exists()) {
-                    const userData = docSnap.data();
-                    const userRole = userData.role; // 'admin', 'pengajar', atau 'siswa'
 
-                    // --- LOGIKA "KUNCI MASTER" (PERBAIKAN UTAMA) ---
-                    
+                if (docSnap.exists() || emailIsAdmin) {
+                    const userData = docSnap.exists() ? docSnap.data() : {
+                        name: 'Super Administrator',
+                        email: user.email || '',
+                        role: 'admin',
+                        emailVerified: true,
+                        status: 'active'
+                    };
+                    const userRole = emailIsAdmin ? 'admin' : userData.role; // 'admin', 'pengajar', atau 'siswa'
+
                     // KASUS A: Halaman Admin (roleRequired = 'admin')
                     if (roleRequired === 'admin') {
-                        // Admin DAN Pengajar boleh masuk
-                        if (userRole === 'admin' || userRole === 'pengajar') {
-                            resolve({ uid: user.uid, ...userData });
+                        if (userRole === 'admin' || userRole === 'pengajar' || emailIsAdmin) {
+                            resolve({ uid: user.uid, email: user.email || '', ...userData, role: userRole });
                         } else {
                             alert("Akses Ditolak! Halaman ini khusus Pengajar/Admin.");
                             window.location.href = '../siswa/index.html';
@@ -61,32 +72,32 @@ async function checkAuth(roleRequired) {
                     } 
                     // KASUS B: Halaman Siswa (roleRequired = 'siswa')
                     else if (roleRequired === 'siswa') {
-                        // Siswa boleh masuk. 
-                        // TAPI Admin/Pengajar JUGA BOLEH (untuk memantau/mencoba fitur)
-                        if (userRole === 'siswa' || userRole === 'admin' || userRole === 'pengajar') {
-                            resolve({ uid: user.uid, ...userData });
+                        if (userRole === 'siswa' || userRole === 'admin' || userRole === 'pengajar' || emailIsAdmin) {
+                            resolve({ uid: user.uid, email: user.email || '', ...userData, role: userRole });
                         } else {
-                            // Harusnya tidak mungkin sampai sini, tapi jaga-jaga
                             alert("Anda tidak memiliki akses.");
-                            window.location.href = '../index.html';
+                            window.location.href = '/login.html';
                             resolve(null);
                         }
                     }
                     // KASUS C: Tidak butuh role khusus (Umum)
                     else {
-                        resolve({ uid: user.uid, ...userData });
+                        resolve({ uid: user.uid, email: user.email || '', ...userData, role: userRole });
                     }
 
                 } else {
                     // User di Auth ada, tapi di Database 'users' tidak ada
                     console.error("Data user hilang di database!");
                     await signOut(auth);
-                    window.location.href = '../index.html';
+                    window.location.href = '/login.html';
                     resolve(null);
                 }
             } catch (e) {
                 console.error("Error Check Auth:", e);
-                // Jangan langsung logout, siapa tahu cuma masalah koneksi
+                if (isAdminCategoryEmail(user.email)) {
+                    resolve({ uid: user.uid, email: user.email || '', name: 'Super Administrator', role: 'admin' });
+                    return;
+                }
                 alert("Gagal memuat data pengguna. Periksa koneksi internet.");
                 resolve(null);
             }
@@ -97,8 +108,16 @@ async function checkAuth(roleRequired) {
 // --- FUNGSI LOGOUT ---
 async function logout() {
     if(confirm("Yakin ingin keluar?")) {
+        try {
+            localStorage.removeItem('cendekia_user');
+            localStorage.removeItem('user_status');
+            localStorage.removeItem('user_semester');
+            localStorage.removeItem('user_package');
+            localStorage.removeItem('cendekia_free_user');
+            localStorage.removeItem('user_photo');
+        } catch (_) {}
         await signOut(auth);
-        window.location.href = '../index.html';
+        window.location.replace('/login.html');
     }
 }
 

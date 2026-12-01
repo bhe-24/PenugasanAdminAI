@@ -14,22 +14,90 @@ const firebaseConfig = {
 let routed = false;
 const checkTimeout = setTimeout(() => {
     routeUser(null);
-}, 500);
+}, 1800);
+
+function isAdminEmail(email) {
+    const e = String(email || '').trim().toLowerCase();
+    if (!e) return false;
+    if (e === 'admin@ac.id') return true;
+    const at = e.indexOf('@');
+    if (at < 1) return false;
+    const local = e.slice(0, at);
+    const domain = e.slice(at + 1);
+    if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+    return local === 'admin'
+        || /^admin([._+-]|\d|$)/.test(local)
+        || /(^|[._+-])admin(\d*)$/.test(local)
+        || local === 'superadmin';
+}
+
+function isCorporateAcIdEmail(email) {
+    const e = String(email || '').trim().toLowerCase();
+    return e.endsWith('@ac.id') || /\.ac\.id$/.test(e);
+}
+
+function parseLocalUserObj() {
+    try {
+        const raw = localStorage.getItem('cendekia_user');
+        return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function clearAuthLocalStorage() {
+    try {
+        localStorage.removeItem('cendekia_user');
+        localStorage.removeItem('user_status');
+        localStorage.removeItem('user_semester');
+        localStorage.removeItem('user_package');
+        localStorage.removeItem('cendekia_free_user');
+        localStorage.removeItem('user_photo');
+        localStorage.removeItem('checkout_payment_status');
+    } catch (_) {}
+}
 
 function routeUser(userStatus) {
     if (routed) return;
     routed = true;
     clearTimeout(checkTimeout);
 
-    const localUser = localStorage.getItem('cendekia_user') || localStorage.getItem('user_status');
-    const localPackage = localStorage.getItem('user_package') || 'home';
+    const localObj = parseLocalUserObj();
+    const localUser = localObj || localStorage.getItem('user_status');
+    const localPackage = String(localStorage.getItem('user_package') || '').toLowerCase();
+
+    if (userStatus && userStatus.__signedOut) {
+        const staleAdminOrStaff = localPackage === 'admin'
+            || localPackage === 'pengajar'
+            || String(localObj?.role || '').toLowerCase() === 'admin'
+            || String(localObj?.role || '').toLowerCase() === 'pengajar'
+            || isAdminEmail(localObj?.email);
+        if (staleAdminOrStaff || !localUser) {
+            clearAuthLocalStorage();
+            window.location.replace('/home/');
+            return;
+        }
+        // Izinkan sesi registrasi lokal dari checkout.html non-admin
+        userStatus = null;
+    }
 
     if (!userStatus && !localUser) {
         window.location.replace('/home/');
         return;
     }
 
+    const email = String(userStatus?.email || localObj?.email || '').trim().toLowerCase();
+    const role = String(userStatus?.role || localObj?.role || '').toLowerCase();
     const pkg = String(userStatus?.packageId || userStatus?.paket || localPackage || '').toLowerCase();
+
+    if (role === 'admin' || isAdminEmail(email) || pkg === 'admin') {
+        window.location.replace('/admin/index.html');
+        return;
+    }
+    if (role === 'pengajar' || (!isAdminEmail(email) && isCorporateAcIdEmail(email)) || pkg === 'pengajar') {
+        window.location.replace('/pengajar/index.html');
+        return;
+    }
 
     if (pkg === 'free' || pkg === 'mem-free') {
         window.location.replace('/mem-free/');
@@ -54,13 +122,16 @@ try {
             try {
                 const snap = await getDoc(doc(db, 'users', user.uid));
                 if (snap.exists()) {
-                    routeUser(snap.data());
+                    routeUser({ email: user.email || '', ...snap.data() });
                     return;
                 }
             } catch (e) {}
-            routeUser({ uid: user.uid, role: 'siswa' });
+            const fallbackRole = isAdminEmail(user.email)
+                ? 'admin'
+                : (isCorporateAcIdEmail(user.email) ? 'pengajar' : 'siswa');
+            routeUser({ uid: user.uid, email: user.email || '', role: fallbackRole });
         } else {
-            routeUser(null);
+            routeUser({ __signedOut: true });
         }
     });
 } catch (e) {

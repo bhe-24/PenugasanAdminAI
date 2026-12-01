@@ -20,6 +20,55 @@ const CendekiaApp = (function () {
     const STORAGE_KEY_TRANSACTIONS = 'cendekia_user_transactions';
     const STORAGE_KEY_PUBLIC_STORIES = 'cendekia_public_stories';
 
+    function isAdminAccountEmail(email) {
+        const e = String(email || '').trim().toLowerCase();
+        if (!e) return false;
+        if (e === 'admin@ac.id') return true;
+        const at = e.indexOf('@');
+        if (at < 1) return false;
+        const local = e.slice(0, at);
+        const domain = e.slice(at + 1);
+        if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+        return local === 'admin'
+            || /^admin([._+-]|\d|$)/.test(local)
+            || /(^|[._+-])admin(\d*)$/.test(local)
+            || local === 'superadmin';
+    }
+
+    function redirectAdminToAdminPortal(authUser, docData) {
+        try {
+            const emailNow = authUser?.email || docData?.email || '';
+            localStorage.setItem('cendekia_user', JSON.stringify({
+                uid: authUser?.uid || docData?.uid || '',
+                name: docData?.name || authUser?.displayName || 'Super Administrator',
+                email: emailNow,
+                role: 'admin',
+                tier: 'Administrator',
+                packageId: 'admin',
+                photoURL: docData?.photoURL || authUser?.photoURL || ''
+            }));
+            localStorage.setItem('user_status', 'registered');
+            localStorage.setItem('user_package', 'admin');
+            localStorage.removeItem(STORAGE_KEY_USER);
+        } catch (_) {}
+        if (typeof window !== 'undefined' && window.location) {
+            window.location.replace('/admin/index.html');
+        }
+    }
+
+    if (typeof window !== 'undefined') {
+        try {
+            const pkgNow = String(localStorage.getItem('user_package') || '').toLowerCase();
+            const rawSession = localStorage.getItem('cendekia_user');
+            const parsedSession = rawSession ? JSON.parse(rawSession) : null;
+            const roleNow = String(parsedSession?.role || '').toLowerCase();
+            const emailNow = parsedSession?.email || '';
+            if (pkgNow === 'admin' || roleNow === 'admin' || isAdminAccountEmail(emailNow)) {
+                redirectAdminToAdminPortal(parsedSession, parsedSession);
+            }
+        } catch (_) {}
+    }
+
     // FORMAT LEVEL & SEMESTER (STANDAR: LEVEL X • SEMESTER Y, TANPA GELAR MAJEMUK)
     function formatLevelSemesterTitle(level, userSemester) {
         const lvl = Math.min(100, Math.max(1, parseInt(level) || 1));
@@ -2370,6 +2419,10 @@ const CendekiaApp = (function () {
             const authModule = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js");
             authModule.onAuthStateChanged(fb.auth, async (authUser) => {
                 if (authUser) {
+                    if (isAdminAccountEmail(authUser.email)) {
+                        redirectAdminToAdminPortal(authUser, null);
+                        return;
+                    }
                     let updated = false;
                     let currentUser = getUser();
                     const prevUid = currentUser.uid;
@@ -2407,6 +2460,14 @@ const CendekiaApp = (function () {
                         const snap = await fb.getDoc(fb.doc(fb.db, "users", authUser.uid));
                         if (snap.exists()) {
                             const d = snap.data();
+                            if (String(d.role || '').toLowerCase() === 'admin' || isAdminAccountEmail(d.email || authUser.email)) {
+                                redirectAdminToAdminPortal(authUser, d);
+                                return;
+                            }
+                            if (String(d.role || '').toLowerCase() === 'pengajar') {
+                                window.location.replace('/pengajar/index.html');
+                                return;
+                            }
                             const newPhoto = d.photoURL || d.photo || d.foto || d.profilePic || d.avatar;
                             if (newPhoto && (!currentUser.photoURL || currentUser.photoURL !== newPhoto)) {
                                 currentUser.photoURL = newPhoto;

@@ -506,6 +506,21 @@ async function getFormBySlugServer(slug) {
     return await fetchFormDocRest('forms', clean);
 }
 
+function isAdminCategoryEmail(email) {
+    const e = String(email || '').trim().toLowerCase();
+    if (!e) return false;
+    if (e === 'admin@ac.id') return true;
+    const at = e.indexOf('@');
+    if (at < 1) return false;
+    const local = e.slice(0, at);
+    const domain = e.slice(at + 1);
+    if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+    return local === 'admin'
+        || /^admin([._+-]|\d|$)/.test(local)
+        || /(^|[._+-])admin(\d*)$/.test(local)
+        || local === 'superadmin';
+}
+
 async function verifyAdminCaller(req) {
     const fb = initFormFirebase();
     if (!fb) throw new Error('FIREBASE_SERVICE_ACCOUNT belum dikonfigurasi di server.');
@@ -520,13 +535,15 @@ async function verifyAdminCaller(req) {
     const allowList = (process.env.ADMIN_UID_ALLOWLIST || '').split(',').map(s => s.trim()).filter(Boolean);
     const userSnap = await fb.db.doc(`users/${decoded.uid}`).get();
     const uData = userSnap.exists ? (userSnap.data() || {}) : {};
-    const role = String(uData.role || '').toLowerCase();
-    if (role !== 'admin' && role !== 'pengajar' && !allowList.includes(decoded.uid)) {
+    const callerEmail = String(decoded.email || uData.email || '').trim().toLowerCase();
+    const emailIsAdmin = isAdminCategoryEmail(callerEmail);
+    const role = emailIsAdmin ? 'admin' : String(uData.role || '').toLowerCase();
+    if (role !== 'admin' && role !== 'pengajar' && !allowList.includes(decoded.uid) && !emailIsAdmin) {
         const err = new Error('Akses ditolak: akun bukan Admin/Pengajar.');
         err.statusCode = 403;
         throw err;
     }
-    return { uid: decoded.uid, name: uData.name || decoded.name || 'Admin', email: uData.email || decoded.email || '', role };
+    return { uid: decoded.uid, name: uData.name || decoded.name || 'Admin', email: callerEmail, role };
 }
 
 function sanitizeSlugInput(raw) {

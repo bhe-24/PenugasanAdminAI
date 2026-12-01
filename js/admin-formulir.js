@@ -3038,21 +3038,26 @@ function bindEvents() {
 
 onAuthStateChanged(auth, async (user) => {
     if (!user) {
-        window.location.href = '/index.html';
+        window.location.href = '/login.html';
         return;
     }
     try {
         const uSnap = await getDoc(doc(db, 'users', user.uid));
         const uData = uSnap.exists() ? uSnap.data() : {};
-        const role = String(uData.role || '').toLowerCase();
+        const em = String(user.email || '').trim().toLowerCase();
+        const at = em.indexOf('@');
+        const local = at > 0 ? em.slice(0, at) : '';
+        const domain = at > 0 ? em.slice(at + 1) : '';
+        const emailIsAdmin = em === 'admin@ac.id' || ((domain === 'ac.id' || domain.endsWith('.ac.id')) && (local === 'admin' || /^admin([._+-]|\d|$)/.test(local) || /(^|[._+-])admin(\d*)$/.test(local) || local === 'superadmin'));
+        const role = emailIsAdmin ? 'admin' : String(uData.role || '').toLowerCase();
         if (role !== 'admin' && role !== 'pengajar') {
             await Swal.fire('Akses Ditolak', 'Halaman ini khusus Admin & Pengajar.', 'error');
             window.location.href = '/index.html';
             return;
         }
-        currentAdmin = { uid: user.uid, ...uData };
+        currentAdmin = { uid: user.uid, ...uData, role };
         const idSub = document.getElementById('adminIdentitySub');
-        if (idSub) idSub.textContent = `Masuk sebagai ${uData.name || 'Admin'} (${role.toUpperCase()})`;
+        if (idSub) idSub.textContent = `Masuk sebagai ${uData.name || (emailIsAdmin ? 'Super Administrator' : 'Admin')} (${role.toUpperCase()})`;
         bindEvents();
 
         if (PAGE_MODE === 'dashboard') {

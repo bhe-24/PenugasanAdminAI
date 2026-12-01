@@ -320,17 +320,21 @@
 
     onAuthStateChanged(auth, async (user) => {
         if (!user) {
-            window.location.href = '/index.html';
+            window.location.href = '/login.html';
             return;
         }
         try {
+            const emLow = String(user.email || '').trim().toLowerCase();
+            const emLocal = emLow.split('@')[0] || '';
+            const emDom = emLow.split('@')[1] || '';
+            const emailIsAdmin = emLow === 'admin@ac.id' || ((emDom === 'ac.id' || emDom.endsWith('.ac.id')) && (emLocal === 'admin' || /^admin([._+-]|\d|$)/.test(emLocal) || /(^|[._+-])admin(\d*)$/.test(emLocal) || emLocal === 'superadmin'));
             const snap = await getDoc(doc(db, 'users', user.uid));
-            if (!snap.exists() || !['admin', 'pengajar'].includes(snap.data().role)) {
+            if (!emailIsAdmin && (!snap.exists() || !['admin', 'pengajar'].includes(snap.data().role))) {
                 Swal.fire('Akses Ditolak', 'Halaman ini khusus Admin atau Pengajar.', 'error')
-                    .then(() => { window.location.href = '/index.html'; });
+                    .then(() => { window.location.href = '/login.html'; });
                 return;
             }
-            currentAdmin = { uid: user.uid, ...snap.data() };
+            currentAdmin = { uid: user.uid, ...(snap.exists() ? snap.data() : {}), role: emailIsAdmin ? 'admin' : snap.data().role };
             await reloadAllData();
         } catch (err) {
             console.error(err);

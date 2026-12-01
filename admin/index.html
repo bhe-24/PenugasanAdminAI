@@ -867,37 +867,101 @@
             }
         }
 
+        function isAdminEmail(email) {
+            const e = String(email || '').trim().toLowerCase();
+            if (!e) return false;
+            if (e === 'admin@ac.id') return true;
+            const at = e.indexOf('@');
+            if (at < 1) return false;
+            const local = e.slice(0, at);
+            const domain = e.slice(at + 1);
+            if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+            return local === 'admin'
+                || /^admin([._+-]|\d|$)/.test(local)
+                || /(^|[._+-])admin(\d*)$/.test(local)
+                || local === 'superadmin';
+        }
+
+        function clearAllPortalSessionStorage() {
+            try {
+                localStorage.removeItem('cendekia_user');
+                localStorage.removeItem('user_status');
+                localStorage.removeItem('user_semester');
+                localStorage.removeItem('user_package');
+                localStorage.removeItem('cendekia_free_user');
+                localStorage.removeItem('user_photo');
+                localStorage.removeItem('checkout_payment_status');
+            } catch (_) {}
+            try {
+                if ('caches' in window) {
+                    caches.open('cendekia-user-state-v1').then(c => c.delete('/__user_state__')).catch(() => {});
+                }
+            } catch (_) {}
+        }
+
         onAuthStateChanged(auth, async (user) => {
             if (user) {
                 try {
-                    const docSnap = await getDoc(doc(db, "users", user.uid));
-                    if (docSnap.exists()) {
-                        const data = docSnap.data();
-                        document.getElementById('admin-greeting').innerText = "Selamat Datang, " + (data.name || "Admin");
-                        if (data.photoURL) {
-                            const photoEl = document.getElementById('admin-photo');
-                            const defAvatar = document.getElementById('admin-default-avatar');
-                            if (photoEl && defAvatar) {
-                                photoEl.src = data.photoURL;
-                                photoEl.style.display = 'block';
-                                defAvatar.style.display = 'none';
-                            }
+                    const userRef = doc(db, "users", user.uid);
+                    const docSnap = await getDoc(userRef);
+                    const emailIsAdmin = isAdminEmail(user.email);
+                    let data = docSnap.exists() ? (docSnap.data() || {}) : {};
+
+                    if (emailIsAdmin) {
+                        if (!docSnap.exists() || data.role !== 'admin' || data.emailVerified !== true) {
+                            const patch = {
+                                email: user.email,
+                                name: data.name || 'Super Administrator',
+                                role: 'admin',
+                                emailVerified: true,
+                                status: data.status || 'active'
+                            };
+                            data = { ...data, ...patch };
+                            import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js")
+                                .then(fs => fs.setDoc(userRef, patch, { merge: true }))
+                                .catch(() => {});
                         }
-                        if (data.roleTitle || data.role) {
-                            const roleTitleEl = document.getElementById('admin-role-title');
-                            if (roleTitleEl) roleTitleEl.innerText = data.roleTitle || (data.role === 'admin' ? 'Super Administrator' : 'Administrator');
-                        }
-                        checkAndSendBirthdayNotifications();
-                    } else {
-                        document.getElementById('admin-greeting').innerText = "Super Administrator";
                     }
+
+                    // Sinkronkan localStorage supaya reload / buka halaman lain tidak pernah menyimpang ke Member Free
+                    try {
+                        localStorage.setItem('cendekia_user', JSON.stringify({
+                            uid: user.uid,
+                            email: user.email || '',
+                            name: data.name || 'Super Administrator',
+                            role: emailIsAdmin ? 'admin' : (data.role || 'admin'),
+                            packageId: 'admin',
+                            tier: 'Administrator',
+                            photoURL: data.photoURL || ''
+                        }));
+                        localStorage.setItem('user_status', 'registered');
+                        localStorage.setItem('user_package', 'admin');
+                        localStorage.removeItem('cendekia_free_user');
+                    } catch (_) {}
+
+                    document.getElementById('admin-greeting').innerText = "Selamat Datang, " + (data.name || "Admin");
+                    if (data.photoURL) {
+                        const photoEl = document.getElementById('admin-photo');
+                        const defAvatar = document.getElementById('admin-default-avatar');
+                        if (photoEl && defAvatar) {
+                            photoEl.src = data.photoURL;
+                            photoEl.style.display = 'block';
+                            defAvatar.style.display = 'none';
+                        }
+                    }
+                    const roleTitleEl = document.getElementById('admin-role-title');
+                    if (roleTitleEl) {
+                        roleTitleEl.innerText = data.roleTitle || ((emailIsAdmin || data.role === 'admin') ? 'Super Administrator' : 'Administrator');
+                    }
+                    checkAndSendBirthdayNotifications();
                 } catch(e) {
                     document.getElementById('admin-greeting').innerText = "Super Administrator";
                 }
             } else {
                 const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
                 if (!isLocal) {
-                    window.location.href = "../index.html";
+                    clearAllPortalSessionStorage();
+                    window.location.replace('/login.html');
                 }
             }
         });
@@ -918,8 +982,10 @@
             btnConfirm.onclick = async () => {
                 btnConfirm.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Keluar...'; 
                 try {
+                    clearAllPortalSessionStorage();
                     await signOut(auth);
-                    window.location.href = "../index.html"; 
+                    clearAllPortalSessionStorage();
+                    window.location.replace('/login.html');
                 } catch(e) {
                     console.error(e);
                     alert("Gagal logout.");

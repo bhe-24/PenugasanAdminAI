@@ -773,11 +773,24 @@
 
         onAuthStateChanged(auth, async (firebaseUser) => {
             if (firebaseUser) {
+                const emailLow = String(firebaseUser.email || '').trim().toLowerCase();
+                if (emailLow === 'admin@ac.id' || ((emailLow.endsWith('@ac.id') || /\.ac\.id$/.test(emailLow)) && (/^admin([._+-]|\d|$)/.test(emailLow.split('@')[0]) || /(^|[._+-])admin(\d*)$/.test(emailLow.split('@')[0]) || emailLow.split('@')[0] === 'superadmin'))) {
+                    localStorage.setItem('user_package', 'admin');
+                    localStorage.removeItem('cendekia_free_user');
+                    window.location.replace('/admin/index.html');
+                    return;
+                }
                 currentUid = firebaseUser.uid;
                 try {
                     const snap = await getDoc(doc(db, "users", firebaseUser.uid));
                     if (snap.exists()) {
                         const data = snap.data();
+                        if (String(data.role || '').toLowerCase() === 'admin') {
+                            localStorage.setItem('user_package', 'admin');
+                            localStorage.removeItem('cendekia_free_user');
+                            window.location.replace('/admin/index.html');
+                            return;
+                        }
                         const mergedUser = {
                             ...CendekiaApp.getUser(),
                             uid: firebaseUser.uid,
