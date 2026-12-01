@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>Studio Formulir Cendekia (Google Form) - Admin Cendekia Aksara</title>
+    <title>Studio Formulir Cendekia (Multi-Halaman) - Admin Cendekia Aksara</title>
 
     <link rel="icon" type="image/png" sizes="512x512" href="https://i.imgur.com/5Srjyo4.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -13,17 +13,11 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
     <link rel="stylesheet" href="/css/formulir.css">
 
-    <!-- Libraries CDN (whitelisted by vercel.json CSP) -->
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.3/dist/jspdf.plugin.autotable.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
-<body class="fm-body">
+<body class="fm-body" data-fm-page="dashboard">
 
-    <!-- STICKY TOPBAR -->
     <header class="fm-topbar">
         <div class="fm-topbar-inner">
             <a href="/admin/index.html" class="fm-brand">
@@ -38,6 +32,9 @@
                 <a href="/admin/index.html" class="fm-btn fm-btn-outline fm-btn-sm">
                     <i class="fa-solid fa-arrow-left"></i> Dashboard Admin
                 </a>
+                <button type="button" id="btnOpenAiBuilderTop" class="fm-btn fm-btn-gold fm-btn-sm">
+                    <i class="fa-solid fa-sparkles"></i> Buat Pakai AI
+                </button>
                 <button type="button" id="btnTopNewForm" class="fm-btn fm-btn-primary fm-btn-sm">
                     <i class="fa-solid fa-plus"></i> Buat Formulir
                 </button>
@@ -46,24 +43,24 @@
     </header>
 
     <main class="fm-container">
-
-        <!-- HERO HEADER -->
         <section class="fm-hero-bar" id="dashboardHeroBar">
             <div>
-                <h1><i class="fa-solid fa-file-signature" style="color:#d4af37;"></i> Manajemen Formulir &amp; Kuesioner Digital</h1>
-                <p>Buat formulir multi-bagian, kuis otomatis, QR/pembayaran wajib dengan callback &amp; fallback, ekspor Excel/PDF/TXT, hingga link pendek &amp; pratinjau WhatsApp.</p>
+                <h1><i class="fa-solid fa-file-signature" style="color:#d4af37;"></i> Manajemen Formulir &amp; Studio AI Cendekia</h1>
+                <p>Kelola seluruh formulir digital secara multi-halaman terpisah (Daftar, Editor Pertanyaan, Grafik &amp; Jawaban, dan Setelan QR/Subdomain) atau minta AI menyusun formulir lengkap secara otomatis.</p>
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
                 <button type="button" id="btnRefreshForms" class="fm-btn fm-btn-outline fm-btn-sm" style="background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.3);">
                     <i class="fa-solid fa-rotate"></i> Segarkan
                 </button>
-                <button type="button" id="btnHeroTemplates" class="fm-btn fm-btn-gold fm-btn-sm">
-                    <i class="fa-solid fa-wand-magic-sparkles"></i> Pilih Template Cepat
+                <button type="button" id="btnOpenAiBuilder" class="fm-btn fm-btn-gold fm-btn-sm">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i> Buat Formulir Otomatis via AI
+                </button>
+                <button type="button" id="btnHeroTemplates" class="fm-btn fm-btn-outline fm-btn-sm" style="background:#ffffff; color:#003366;">
+                    <i class="fa-solid fa-layer-group"></i> Pilih Template Cepat
                 </button>
             </div>
         </section>
 
-        <!-- DASHBOARD LIST VIEW -->
         <div id="viewDashboard">
             <div class="fm-nav-tabs" role="tablist">
                 <button type="button" class="fm-nav-tab active" data-folder="active">
@@ -96,407 +93,106 @@
             <div id="formsEmptyState" class="fm-paper-card fm-hidden" style="text-align:center; padding:42px 20px;">
                 <i class="fa-regular fa-folder-open" style="font-size:2.4rem; color:#94a3b8; margin-bottom:10px;"></i>
                 <h3 style="margin:0 0 6px;">Belum ada formulir pada kategori ini</h3>
-                <p style="margin:0 0 16px; color:#64748b; font-size:0.84rem;">Klik tombol <b>Buat Formulir</b> atau pilih template cepat untuk mulai membuat formulir baru.</p>
-                <button type="button" class="fm-btn fm-btn-primary" id="btnEmptyCreate">
-                    <i class="fa-solid fa-plus"></i> Buat Formulir Pertama
-                </button>
-            </div>
-        </div>
-
-        <!-- STUDIO EDITOR VIEW (Pertanyaan / Jawaban / Pengaturan & Bagikan) -->
-        <div id="viewEditor" class="fm-hidden">
-
-            <!-- Editor Bar -->
-            <div class="fm-paper-card" style="padding:12px 16px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                    <button type="button" id="btnBackToList" class="fm-btn fm-btn-outline fm-btn-sm">
-                        <i class="fa-solid fa-chevron-left"></i> Daftar Formulir
+                <p style="margin:0 0 16px; color:#64748b; font-size:0.84rem;">Klik tombol <b>Buat Formulir</b>, pilih template cepat, atau perintahkan <b>AI Studio</b> untuk merancang formulir siap pakai dengan kode unik baru.</p>
+                <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+                    <button type="button" class="fm-btn fm-btn-gold" id="btnEmptyAi">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Buat Pakai AI
                     </button>
-                    <div>
-                        <div id="editorTopTitle" style="font-weight:800; font-size:0.95rem;">Formulir Baru</div>
-                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:2px;">
-                            <span id="editorStatusBadge" class="fm-badge fm-badge-public">Aktif</span>
-                            <span id="editorSlugBadge" style="font-family:monospace; font-size:0.72rem; color:#475569;">/f/...</span>
-                            <span id="editorSizeEstimate" style="font-size:0.68rem; color:#64748b;"></span>
-                        </div>
-                    </div>
-                </div>
-
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                    <button type="button" id="btnPreviewForm" class="fm-btn fm-btn-outline fm-btn-sm" title="Buka halaman pengisian responden">
-                        <i class="fa-regular fa-eye"></i> Pratinjau
+                    <button type="button" class="fm-btn fm-btn-primary" id="btnEmptyCreate">
+                        <i class="fa-solid fa-plus"></i> Buat Formulir Kosong
                     </button>
-                    <button type="button" id="btnOpenShareModal" class="fm-btn fm-btn-outline fm-btn-sm">
-                        <i class="fa-solid fa-qrcode"></i> Bagikan &amp; QR
-                    </button>
-                    <button type="button" id="btnSaveDraftOrPublish" class="fm-btn fm-btn-primary">
-                        <i class="fa-solid fa-paper-plane"></i> Simpan &amp; Publikasikan
-                    </button>
-                </div>
-            </div>
-
-            <!-- 3 Google Form Subtabs -->
-            <div class="fm-editor-subtabs">
-                <button type="button" class="fm-subtab-btn active" data-subtab="questions">
-                    <i class="fa-solid fa-list-check"></i> Pertanyaan
-                </button>
-                <button type="button" class="fm-subtab-btn" data-subtab="responses">
-                    <i class="fa-solid fa-chart-pie"></i> Jawaban &amp; Grafik
-                    <span class="fm-count-pill" id="editorResponseCountBadge">0</span>
-                </button>
-                <button type="button" class="fm-subtab-btn" data-subtab="settings">
-                    <i class="fa-solid fa-sliders"></i> Pengaturan, QR &amp; Jadwal
-                </button>
-            </div>
-
-            <!-- SUBTAB 1: BUILDER PERTANYAAN -->
-            <div id="subtabQuestions">
-                <div class="fm-builder-layout">
-                    <div class="fm-paper-stack" id="builderPaperStack">
-                        <!-- Card Header Formulir -->
-                        <div class="fm-paper-card is-header" id="formHeaderCard">
-                            <div class="fm-header-banner-box fm-hidden" id="headerBannerPreviewWrap">
-                                <img id="headerBannerImg" src="" alt="Header Banner">
-                                <button type="button" id="btnRemoveHeaderBanner" class="fm-btn fm-btn-danger fm-btn-sm" style="position:absolute; top:10px; right:10px;">
-                                    <i class="fa-solid fa-trash"></i> Hapus Banner
-                                </button>
-                            </div>
-                            <div style="padding-top:16px;">
-                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
-                                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                                        <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Tema Warna:</span>
-                                        <button type="button" class="fm-theme-swatch" data-color="#003366" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#003366;cursor:pointer;"></button>
-                                        <button type="button" class="fm-theme-swatch" data-color="#0f766e" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#0f766e;cursor:pointer;"></button>
-                                        <button type="button" class="fm-theme-swatch" data-color="#6d28d9" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#6d28d9;cursor:pointer;"></button>
-                                        <button type="button" class="fm-theme-swatch" data-color="#be123c" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#be123c;cursor:pointer;"></button>
-                                        <button type="button" class="fm-theme-swatch" data-color="#b45309" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#b45309;cursor:pointer;"></button>
-                                        <input type="color" id="inputCustomThemeColor" value="#003366" title="Pilih warna tema kustom" style="width:26px;height:24px;border:none;background:transparent;cursor:pointer;padding:0;">
-                                    </div>
-                                    <label class="fm-btn fm-btn-outline fm-btn-sm" style="cursor:pointer;">
-                                        <i class="fa-regular fa-image"></i> Pilih Banner Header (Base64)
-                                        <input type="file" id="inputHeaderBannerFile" accept="image/*" hidden>
-                                    </label>
-                                </div>
-
-                                <input type="text" id="inputFormTitle" class="fm-input fm-title-input" placeholder="Judul Formulir">
-                                <textarea id="inputFormDesc" class="fm-textarea" rows="2" placeholder="Deskripsi formulir (petunjuk pengisian, tujuan, informasi kontak...)" style="margin-top:10px; border:none; border-bottom:1px solid #e2e8f0; border-radius:0; background:transparent; padding-left:2px;"></textarea>
-                            </div>
-                        </div>
-
-                        <!-- Dynamic Sections & Items Render Target -->
-                        <div id="sectionsBuilderRoot" style="display:flex; flex-direction:column; gap:14px;"></div>
-                    </div>
-
-                    <!-- Floating Quick Add Dock -->
-                    <aside class="fm-floating-dock" title="Toolbar Tambah Elemen Formulir">
-                        <button type="button" class="fm-dock-btn" data-add="question" title="Tambah Pertanyaan">
-                            <i class="fa-solid fa-circle-plus"></i>
-                        </button>
-                        <button type="button" class="fm-dock-btn" data-add="title_desc" title="Tambah Judul &amp; Deskripsi">
-                            <i class="fa-solid fa-heading"></i>
-                        </button>
-                        <button type="button" class="fm-dock-btn" data-add="image_block" title="Tambah Gambar (Base64)">
-                            <i class="fa-regular fa-image"></i>
-                        </button>
-                        <button type="button" class="fm-dock-btn" data-add="video_block" title="Tambah Video YouTube">
-                            <i class="fa-brands fa-youtube"></i>
-                        </button>
-                        <button type="button" class="fm-dock-btn" data-add="section" title="Tambah Bagian (Section Baru)">
-                            <i class="fa-solid fa-layer-group"></i>
-                        </button>
-                    </aside>
-                </div>
-            </div>
-
-            <!-- SUBTAB 2: JAWABAN & ANALITIK GRAFIK -->
-            <div id="subtabResponses" class="fm-hidden" style="max-width:960px; margin:0 auto;">
-                <div class="fm-paper-card" style="margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
-                    <div>
-                        <h2 style="margin:0 0 2px; font-size:1.1rem;" id="respHeaderSummary">0 Tanggapan</h2>
-                        <div style="font-size:0.76rem; color:#64748b;">Grafik analitik otomatis, peninjauan individual, verifikasi QR, dan ekspor multi-format.</div>
-                    </div>
-                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                        <button type="button" id="btnReloadResponses" class="fm-btn fm-btn-outline fm-btn-sm">
-                            <i class="fa-solid fa-rotate"></i> Muat Ulang
-                        </button>
-                        <button type="button" id="btnExportExcel" class="fm-btn fm-btn-success fm-btn-sm">
-                            <i class="fa-solid fa-file-excel"></i> Excel (.xlsx)
-                        </button>
-                        <button type="button" id="btnExportTxt" class="fm-btn fm-btn-outline fm-btn-sm">
-                            <i class="fa-solid fa-file-lines"></i> File TXT
-                        </button>
-                        <button type="button" id="btnExportPdf" class="fm-btn fm-btn-danger fm-btn-sm">
-                            <i class="fa-solid fa-file-pdf"></i> Laporan PDF + Grafik
-                        </button>
-                    </div>
-                </div>
-
-                <div class="fm-stats-row" id="responsesStatsRow"></div>
-
-                <!-- Sub-switcher: Ringkasan Grafik / Pertanyaan / Individual -->
-                <div class="fm-editor-subtabs" style="max-width:560px;">
-                    <button type="button" class="fm-subtab-btn active" data-respview="summary">Ringkasan Grafik</button>
-                    <button type="button" class="fm-subtab-btn" data-respview="by_question">Per Pertanyaan</button>
-                    <button type="button" class="fm-subtab-btn" data-respview="individual">Individual</button>
-                </div>
-
-                <div id="respViewSummary"></div>
-                <div id="respViewQuestion" class="fm-hidden"></div>
-                <div id="respViewIndividual" class="fm-hidden"></div>
-            </div>
-
-            <!-- SUBTAB 3: PENGATURAN, QR PEMBAYARAN, KALENDER, SUBDOMAIN & WA PREVIEW -->
-            <div id="subtabSettings" class="fm-hidden" style="max-width:860px; margin:0 auto;">
-                <div class="fm-paper-stack">
-
-                    <!-- 1. VISIBILITAS & NOTIFIKASI PUBLIK -->
-                    <div class="fm-paper-card">
-                        <h3 style="margin:0 0 12px; font-size:1rem;"><i class="fa-solid fa-bullhorn" style="color:#0284c7;"></i> Visibilitas &amp; Notifikasi Pengguna</h3>
-                        <div class="fm-row-2">
-                            <label class="fm-choice-label" style="align-items:flex-start;">
-                                <input type="radio" name="cfgVisibility" value="public">
-                                <div>
-                                    <strong>Publik (Muncul Notifikasi)</strong>
-                                    <div style="font-size:0.74rem; color:#64748b;">Formulir tampil di daftar publik dan mengirimkan notifikasi lonceng &amp; push ke seluruh pengguna saat diterbitkan.</div>
-                                </div>
-                            </label>
-                            <label class="fm-choice-label" style="align-items:flex-start;">
-                                <input type="radio" name="cfgVisibility" value="link_only">
-                                <div>
-                                    <strong>Hanya Pemilik Tautan (Privat)</strong>
-                                    <div style="font-size:0.74rem; color:#64748b;">Tidak memunculkan notifikasi publik sama sekali. Hanya orang yang memiliki link atau scan QR yang bisa mengakses.</div>
-                                </div>
-                            </label>
-                        </div>
-                        <div id="notifyOnSaveRow" style="margin-top:12px; padding:10px 12px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px;">
-                            <label class="fm-switch-wrap">
-                                <input type="checkbox" id="cfgNotifyPublicNow" checked>
-                                <span>Kirim notifikasi push ke semua pengguna begitu formulir Publik ini disimpan</span>
-                            </label>
-                        </div>
-                    </div>
-
-                    <!-- 2. TAUTAN PENDEK, SUBDOMAIN & WHATSAPP PREVIEW -->
-                    <div class="fm-paper-card">
-                        <h3 style="margin:0 0 12px; font-size:1rem;"><i class="fa-solid fa-link" style="color:#7c3aed;"></i> Tautan Pendek, Subdomain &amp; Preview WhatsApp</h3>
-                        <div class="fm-row-2">
-                            <div>
-                                <label class="fm-field-label">Kode / Slug Link Kustom (Kosongkan untuk kode otomatis maks. 7 karakter)</label>
-                                <div style="display:flex; gap:6px; align-items:center;">
-                                    <input type="text" id="cfgSlug" class="fm-input" placeholder="Kosong = auto 7 kode (mis. k7M9p2X)" maxlength="60" style="flex:1 1 auto; min-width:0;">
-                                    <button type="button" id="btnGen7Code" class="fm-btn fm-btn-outline fm-btn-sm" title="Buat kode acak 7 karakter" style="white-space:nowrap; flex-shrink:0;">
-                                        <i class="fa-solid fa-shuffle"></i> 7 Kode
-                                    </button>
-                                </div>
-                            </div>
-                            <div>
-                                <label class="fm-field-label">Host Subdomain Link</label>
-                                <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                                    <input type="text" id="cfgSubdomainHost" class="fm-input" value="form.edu-cendekia.my.id" placeholder="form.edu-cendekia.my.id" style="flex:1 1 170px; min-width:0;">
-                                    <button type="button" id="btnValidateSubdomain" class="fm-btn fm-btn-outline fm-btn-sm" title="Validasi DNS &amp; Vercel Subdomain" style="white-space:nowrap; flex-shrink:0;">
-                                        <i class="fa-solid fa-plug-circle-check"></i> Validasi
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div id="subdomainHealthBox" style="margin-top:10px; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; background:#f8fafc; font-size:0.75rem; line-height:1.45;">
-                            <i class="fa-solid fa-circle-notch fa-spin"></i> Memeriksa status subdomain...
-                        </div>
-
-                        <div style="margin-top:12px; padding:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; font-size:0.76rem;">
-                            <div style="margin-bottom:6px;">
-                                <strong>Tautan Aktif Langsung Sekarang (Direkomendasikan bila subdomain belum terpasang):</strong>
-                                <div style="display:flex; align-items:center; gap:6px; margin-top:3px; flex-wrap:wrap;">
-                                    <code id="previewDirectUrl" style="background:#dcfce7; color:#166534; padding:4px 8px; border-radius:6px; font-size:0.74rem; word-break:break-all;">...</code>
-                                    <button type="button" id="btnCopyDirectUrl" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-regular fa-copy"></i> Salin</button>
-                                </div>
-                            </div>
-                            <div>
-                                <strong>Format Tautan Subdomain Target:</strong>
-                                <div style="display:flex; align-items:center; gap:6px; margin-top:3px; flex-wrap:wrap;">
-                                    <code id="previewSubdomainUrl" style="background:#ede9fe; color:#5b21b6; padding:4px 8px; border-radius:6px; font-size:0.74rem; word-break:break-all;">...</code>
-                                    <button type="button" id="btnCopySubdomainUrl" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-regular fa-copy"></i> Salin</button>
-                                </div>
-                                <div style="color:#64748b; margin-top:6px; line-height:1.45;">
-                                    <i class="fa-solid fa-circle-info"></i> Aturan rewrite subdomain (<code>form.*</code>) sudah aktif di <code>vercel.json</code>. Untuk mengaktifkan <code>form.edu-cendekia.my.id</code> di browser, buka <b>Vercel Dashboard &rarr; Project &rarr; Settings &rarr; Domains &rarr; Add</b> lalu masukkan <code>form.edu-cendekia.my.id</code> (DNS Vercel Anda sudah menunjuk ke server Vercel). Lalu klik <b>Validasi</b> di atas untuk memastikan status berubah hijau.
-                                </div>
-                            </div>
-                        </div>
-
-                        <div style="margin-top:14px;">
-                            <div class="fm-row-2">
-                                <div>
-                                    <label class="fm-field-label">Judul Preview WhatsApp / Medsos</label>
-                                    <input type="text" id="cfgOgTitle" class="fm-input" placeholder="Sama dengan judul formulir jika kosong">
-                                    <label class="fm-field-label" style="margin-top:10px;">Deskripsi Preview WhatsApp</label>
-                                    <textarea id="cfgOgDesc" class="fm-textarea" rows="3" placeholder="Sama dengan deskripsi formulir jika kosong"></textarea>
-                                    <label class="fm-field-label" style="margin-top:10px;">Thumbnail Khusus Preview (Base64)</label>
-                                    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                                        <label class="fm-btn fm-btn-outline fm-btn-sm" style="cursor:pointer;">
-                                            <i class="fa-regular fa-image"></i> Pilih Gambar Preview
-                                            <input type="file" id="cfgOgImageFile" accept="image/*" hidden>
-                                        </label>
-                                        <button type="button" id="btnClearOgImage" class="fm-btn fm-btn-ghost fm-btn-sm">Pakai Default/Banner</button>
-                                    </div>
-                                </div>
-                                <div>
-                                    <label class="fm-field-label">Simulasi Preview Saat Link Ditempel di WhatsApp:</label>
-                                    <div class="fm-wa-bg">
-                                        <div class="fm-wa-bubble">
-                                            <div class="fm-wa-preview-card">
-                                                <img id="waSimImg" src="https://i.imgur.com/5Srjyo4.png" alt="Preview">
-                                                <div class="fm-wa-preview-text">
-                                                    <h4 id="waSimTitle">Judul Formulir</h4>
-                                                    <p id="waSimDesc">Deskripsi formulir akan tampil di sini saat tautan ditempel ke chat WhatsApp.</p>
-                                                    <div class="fm-wa-preview-domain" id="waSimDomain">edu-cendekia.my.id</div>
-                                                </div>
-                                            </div>
-                                            <div style="font-size:0.74rem; color:#0369a1; text-decoration:underline; word-break:break-all;" id="waSimUrlText">https://edu-cendekia.my.id/f/...</div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- 3. PEMBAYARAN / QR FORMULIR -->
-                    <div class="fm-paper-card">
-                        <h3 style="margin:0 0 12px; font-size:1rem;"><i class="fa-solid fa-qrcode" style="color:#d97706;"></i> Sistem QR &amp; Pembayaran Formulir</h3>
-                        <label class="fm-field-label">Mode QR / Pembayaran pada Formulir</label>
-                        <select id="cfgPayMode" class="fm-select">
-                            <option value="none">Tanpa Pembayaran / Tanpa QR (Kecuali ada pilihan item/buku berharga)</option>
-                            <option value="qr_umum">QR Umum — Scan QRIS Langsung (Nominal Tetap Informasi / Bebas)</option>
-                            <option value="mandatory">Pembayaran Otomatis — QRIS KasKuy Gateway (Harga Tetap / Item Buku + Callback)</option>
-                        </select>
-
-                        <div id="payItemizedDetectBanner" class="fm-hidden" style="margin-top:10px; padding:10px 12px; border-radius:10px; background:#ecfdf5; border:1px solid #86efac; color:#166534; font-size:0.76rem; line-height:1.45;">
-                            <i class="fa-solid fa-cart-shopping"></i> <strong>Otomatisasi Pembayaran Item Aktif:</strong> Formulir ini memiliki pertanyaan dengan harga item/buku. Bila responden memilih item berharga, sistem otomatis menggunakan <b>QRIS KasKuy Gateway</b> dan merekam daftar item yang dibeli!
-                        </div>
-
-                        <!-- Subpanel QR Umum -->
-                        <div id="panelPayQrUmum" class="fm-hidden" style="margin-top:12px; padding:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px;">
-                            <div style="font-size:0.78rem; color:#334155; margin-bottom:10px;">
-                                Menampilkan <b>QRIS Resmi dari Halaman Pembayaran Admin (<code>settings/qris</code>)</b> agar bisa langsung dipindai. Tidak ada tombol pembuat nominal otomatis — isi judul &amp; nominal info bila bersifat tetap (mis. Rp 35.000).
-                            </div>
-                            <div class="fm-row-2">
-                                <div>
-                                    <label class="fm-field-label">Judul Kotak QR</label>
-                                    <input type="text" id="cfgPayTitleUmum" class="fm-input" value="Scan QRIS / QR Umum" placeholder="Mis. Pembayaran Sebesar Rp 35.000">
-                                </div>
-                                <div>
-                                    <label class="fm-field-label">Informasi Nominal Pas (Opsional, Rp)</label>
-                                    <input type="number" id="cfgPayFixedAmountUmum" class="fm-input" min="0" step="500" value="0" placeholder="Mis. 35000 (0 = bebas)">
-                                </div>
-                            </div>
-                            <div style="margin-top:10px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                                <label class="fm-switch-wrap">
-                                    <input type="checkbox" id="cfgUseGlobalQris" checked>
-                                    <span>Gunakan gambar QRIS resmi dari Upload QRIS Pembayaran (<code>settings/qris</code>) jika gambar khusus kosong</span>
-                                </label>
-                            </div>
-                            <div style="margin-top:10px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                                <label class="fm-btn fm-btn-outline fm-btn-sm" style="cursor:pointer;">
-                                    <i class="fa-solid fa-upload"></i> Upload Gambar QR Khusus (Base64)
-                                    <input type="file" id="cfgPayQrImageFile" accept="image/*" hidden>
-                                </label>
-                                <button type="button" id="btnClearPayQrImage" class="fm-btn fm-btn-ghost fm-btn-sm">Hapus QR Khusus</button>
-                            </div>
-                            <div id="cfgPayQrPreviewWrap" class="fm-hidden" style="margin-top:10px;">
-                                <div id="cfgPayQrPreviewSource" style="font-size:0.72rem; font-weight:700; color:#166534; margin-bottom:4px;"></div>
-                                <img id="cfgPayQrPreviewImg" src="" alt="Preview QR" style="max-width:170px; background:#fff; padding:8px; border:1px solid #cbd5e1; border-radius:10px;">
-                            </div>
-                        </div>
-
-                        <!-- Subpanel Pembayaran Wajib -->
-                        <div id="panelPayMandatory" class="fm-hidden" style="margin-top:12px; padding:14px; background:#fffbeb; border:1.5px solid #fcd34d; border-radius:12px;">
-                            <div style="font-size:0.76rem; color:#92400e; background:#ffffff; padding:8px 10px; border-radius:8px; border:1px solid #fde68a; margin-bottom:10px;">
-                                <i class="fa-solid fa-shield-halved" style="color:#d97706;"></i> Terhubung langsung ke <b>QRIS KasKuy Gateway</b> (sama dengan <code>payment.html</code>). Nominal dihitung otomatis dari harga dasar dan/atau item buku yang dipilih responden.
-                            </div>
-                            <div class="fm-row-2">
-                                <div>
-                                    <label class="fm-field-label">Judul Tagihan Pembayaran</label>
-                                    <input type="text" id="cfgPayTitleMand" class="fm-input" placeholder="Biaya Pendaftaran / Pembelian Buku">
-                                </div>
-                                <div>
-                                    <label class="fm-field-label">Harga Dasar / Tetap (Rp — isi 0 jika murni dari item buku)</label>
-                                    <input type="number" id="cfgPayBaseAmount" class="fm-input" min="0" step="500" value="15000">
-                                </div>
-                            </div>
-                            <div class="fm-row-2" style="margin-top:10px;">
-                                <div>
-                                    <label class="fm-field-label">Perhitungan Biaya Admin</label>
-                                    <select id="cfgPayFeeMode" class="fm-select">
-                                        <option value="auto">Otomatis Sistem (1.5%, min Rp 500)</option>
-                                        <option value="fixed">Biaya Admin Tetap (Rp)</option>
-                                        <option value="percent">Persentase Biaya Admin (%)</option>
-                                        <option value="none">Tanpa Biaya Admin (Rp 0)</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label class="fm-field-label">Nilai Biaya Admin (jika Tetap / %)</label>
-                                    <input type="number" id="cfgPayFeeValue" class="fm-input" min="0" value="0">
-                                </div>
-                            </div>
-                            <div id="payMandatorySimBox" style="margin-top:12px; padding:10px 12px; background:#ffffff; border-radius:10px; border:1px dashed #d97706; font-size:0.8rem;"></div>
-                            <div style="margin-top:10px;">
-                                <label class="fm-switch-wrap">
-                                    <input type="checkbox" id="cfgPayAllowFallback" checked>
-                                    <span>Aktifkan <b>Sistem Fallback Otomatis &amp; Verifikasi Cadangan</b> bila gateway callback sedang offline/terlambat</span>
-                                </label>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- 4. KALENDER KEDALUWARSA, KUOTA RESPON & MODE KUIS -->
-                    <div class="fm-paper-card">
-                        <h3 style="margin:0 0 12px; font-size:1rem;"><i class="fa-regular fa-calendar-check" style="color:#059669;"></i> Kalender Penjadwalan, Batas Respon &amp; Pengaturan Google Form</h3>
-                        <div class="fm-row-2">
-                            <div>
-                                <label class="fm-field-label">Tanggal &amp; Jam Mulai Aktif (Opsional)</label>
-                                <input type="datetime-local" id="cfgStartsAt" class="fm-input">
-                            </div>
-                            <div>
-                                <label class="fm-field-label">Tanggal &amp; Jam Tutup Otomatis / Kedaluwarsa</label>
-                                <input type="datetime-local" id="cfgExpiresAt" class="fm-input">
-                            </div>
-                        </div>
-                        <div class="fm-row-2" style="margin-top:10px;">
-                            <div>
-                                <label class="fm-field-label">Batas Maksimal Jumlah Responden (0 = Tanpa Batas)</label>
-                                <input type="number" id="cfgMaxResponses" class="fm-input" min="0" value="0" placeholder="Mis. 100">
-                            </div>
-                            <div>
-                                <label class="fm-field-label">Status Formulir</label>
-                                <select id="cfgStatus" class="fm-select">
-                                    <option value="active">Aktif (Menerima Tanggapan)</option>
-                                    <option value="inactive">Dimatikan / Nonaktif</option>
-                                </select>
-                            </div>
-                        </div>
-                        <div style="margin-top:10px;">
-                            <label class="fm-field-label">Pesan Saat Formulir Ditutup / Kedaluwarsa / Kuota Penuh</label>
-                            <input type="text" id="cfgClosedMessage" class="fm-input" placeholder="Maaf, formulir ini sudah ditutup atau mencapai batas responden.">
-                        </div>
-                        <div style="margin-top:10px;">
-                            <label class="fm-field-label">Pesan Konfirmasi Setelah Responden Mengirim</label>
-                            <textarea id="cfgConfirmMessage" class="fm-textarea" rows="2" placeholder="Terima kasih! Jawaban Anda telah kami terima."></textarea>
-                        </div>
-
-                        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap:10px; margin-top:14px;">
-                            <label class="fm-switch-wrap"><input type="checkbox" id="cfgCollectEmail"><span>Kumpulkan alamat email wajib</span></label>
-                            <label class="fm-switch-wrap"><input type="checkbox" id="cfgLimitOne"><span>Batasi 1 tanggapan per email/perangkat</span></label>
-                            <label class="fm-switch-wrap"><input type="checkbox" id="cfgProgressBar" checked><span>Tampilkan bilah progres bagian</span></label>
-                            <label class="fm-switch-wrap"><input type="checkbox" id="cfgShuffleQ"><span>Acak urutan pertanyaan</span></label>
-                            <label class="fm-switch-wrap"><input type="checkbox" id="cfgIsQuiz"><span>Jadikan sebagai Kuis (Nilai &amp; Kunci Jawaban)</span></label>
-                            <label class="fm-switch-wrap"><input type="checkbox" id="cfgReleaseScore" checked><span>Rilis skor langsung setelah kirim</span></label>
-                        </div>
-                    </div>
-
                 </div>
             </div>
         </div>
     </main>
+
+    <!-- MODAL AI FORM ARCHITECT -->
+    <div class="fm-modal-backdrop" id="aiGeneratorModal">
+        <div class="fm-modal-box" style="max-width:620px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+                <h3 style="margin:0; font-size:1.06rem; color:#003366;"><i class="fa-solid fa-wand-magic-sparkles" style="color:#7c3aed;"></i> AI Arsitek Formulir Otomatis</h3>
+                <button type="button" id="btnCloseAiModal" class="fm-btn fm-btn-ghost fm-btn-sm"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <p style="margin:0 0 10px; font-size:0.78rem; color:#475569; line-height:1.45;">
+                Jelaskan formulir yang Anda inginkan dengan bahasa sehari-hari. AI otomatis menyusun bagian, pertanyaan, aturan email, batas 1× pengisian, kunci kuis, hingga mode QRIS Gateway / harga buku!
+            </p>
+
+            <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
+                <button type="button" class="fm-ai-chip" data-ai-preset="Buat formulir pemesanan buku karya Cendekia: Antologi Puisi Rp 35.000, Panduan Menulis Rp 45.000, dan Bundling Lengkap Rp 70.000. Siswa bisa membeli lebih dari 1 buku dengan jumlah (Qty), wajib isi email, nama lengkap, kelas, dan bukti foto/catatan opsional. Aktifkan pembayaran QRIS otomatis.">
+                    <i class="fa-solid fa-book"></i> Beli Buku + Qty + QRIS Gateway
+                </button>
+                <button type="button" class="fm-ai-chip" data-ai-preset="Buat formulir pendaftaran Lomba Cerpen Nasional 2026 publik dengan notifikasi. Bagian 1 biodata wajib email, nama, dan pilihan jalur (Gratis atau VIP Rp 25.000). Jika VIP arahkan ke Bagian 2 konfirmasi. Batasi maksimal 1 kali daftar per orang.">
+                    <i class="fa-solid fa-trophy"></i> Event Publik + Cabang Kondisi + 1× Isi
+                </button>
+                <button type="button" class="fm-ai-chip" data-ai-preset="Buat kuis evaluasi sastra Indonesia berisi 5 soal pilihan ganda berbobot total 100 poin lengkap dengan kunci jawaban benar, wajib mengumpulkan email, hanya 1 kali pengerjaan, dan tampilkan skor langsung.">
+                    <i class="fa-solid fa-award"></i> Kuis Otomatis + Kunci + 1× Kirim
+                </button>
+                <button type="button" class="fm-ai-chip" data-ai-preset="Buat formulir rekap panitia & kontribusi tetap sebesar Rp 35.000 memakai QR Umum langsung (bukan gateway), tanyakan nama, divisi, ketersediaan hadir (skala 1-5), dan saran.">
+                    <i class="fa-solid fa-qrcode"></i> Rekap + QR Umum Rp 35.000
+                </button>
+            </div>
+
+            <label class="fm-field-label">Jelaskan Formulir yang Anda Inginkan:</label>
+            <textarea id="aiPromptInput" class="fm-textarea" rows="4" placeholder="Contoh: Aku mau bikin formulir pendaftaran workshop sekaligus beli 2 pilihan buku seharga Rp 35.000 dan Rp 50.000, butuh pembayaran otomatis QRIS, wajib isi email, dan setiap siswa hanya bisa mengisi 1 kali saja..."></textarea>
+
+            <div class="fm-row-2" style="margin-top:10px;">
+                <div>
+                    <label class="fm-field-label">Gaya &amp; Nuansa Tampilan</label>
+                    <select id="aiStyleTone" class="fm-select">
+                        <option value="profesional elegan khas pendidikan">Profesional Akademik (Rapi &amp; Resmi)</option>
+                        <option value="modern kreatif bernuansa sastra & buku">Kreatif Literasi &amp; Penerbitan</option>
+                        <option value="ramah ringkas cepat diisi">Hangat, Singkat &amp; Ramah Responden</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="fm-field-label">Kode Khusus Formulir (Opsional)</label>
+                    <input type="text" id="aiDesiredSlug" class="fm-input" placeholder="Kosong = auto 7 kode unik" maxlength="40">
+                </div>
+            </div>
+
+            <div style="margin-top:10px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <label class="fm-btn fm-btn-outline fm-btn-sm" style="cursor:pointer;">
+                    <i class="fa-regular fa-image"></i> <span id="aiBannerLabel">Lampirkan Gambar Banner (Opsional)</span>
+                    <input type="file" id="aiHeaderImgInput" accept="image/*" hidden>
+                </label>
+                <button type="button" id="btnRunAiGenerate" class="fm-btn fm-btn-primary">
+                    <i class="fa-solid fa-sparkles"></i> Rancang &amp; Buka Halaman Formulir Baru
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL TEMPLATE CEPAT -->
+    <div class="fm-modal-backdrop" id="templateModal">
+        <div class="fm-modal-box">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+                <h3 style="margin:0; font-size:1.05rem; color:#003366;"><i class="fa-solid fa-layer-group"></i> Pilih Template Siap Pakai</h3>
+                <button type="button" id="btnCloseTemplateModal" class="fm-btn fm-btn-ghost fm-btn-sm"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div style="display:grid; gap:10px;">
+                <button type="button" class="fm-choice-label" data-tpl="blank" style="justify-content:space-between;">
+                    <div><strong>Formulir Kosong (Kode Baru)</strong><div style="font-size:0.74rem; color:#64748b;">Langsung masuk ke halaman editor dengan 1 bagian &amp; kode unik 7 karakter</div></div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </button>
+                <button type="button" class="fm-choice-label" data-tpl="book_order" style="justify-content:space-between;">
+                    <div><strong>Pemesanan Buku / Item + QRIS Gateway Otomatis</strong><div style="font-size:0.74rem; color:#64748b;">Pilihan buku berharga + pemilih jumlah (Qty) + total otomatis QRIS Gateway</div></div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </button>
+                <button type="button" class="fm-choice-label" data-tpl="event_paid" style="justify-content:space-between;">
+                    <div><strong>Pendaftaran Event + Pembayaran QRIS Wajib</strong><div style="font-size:0.74rem; color:#64748b;">Multi-bagian biodata, pilihan sesi, wajib email &amp; QRIS Gateway</div></div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </button>
+                <button type="button" class="fm-choice-label" data-tpl="quiz" style="justify-content:space-between;">
+                    <div><strong>Kuis / Ujian Otomatis</strong><div style="font-size:0.74rem; color:#64748b;">Mode Kuis aktif dengan poin, kunci jawaban, &amp; rilis nilai instan</div></div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </button>
+                <button type="button" class="fm-choice-label" data-tpl="survey_qr" style="justify-content:space-between;">
+                    <div><strong>Kuesioner Skala &amp; Kisi + QR Umum Rp 35.000</strong><div style="font-size:0.74rem; color:#64748b;">Skala linier, kisi tabel, plus QRIS resmi langsung dengan info nominal tetap</div></div>
+                    <i class="fa-solid fa-chevron-right"></i>
+                </button>
+            </div>
+        </div>
+    </div>
 
     <!-- MODAL BAGIKAN LINK & UNDUH QR PNG HD -->
     <div class="fm-modal-backdrop" id="shareModal">
@@ -532,34 +228,6 @@
                         <i class="fa-brands fa-whatsapp"></i> Bagikan ke WhatsApp
                     </button>
                 </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- MODAL TEMPLATE CEPAT -->
-    <div class="fm-modal-backdrop" id="templateModal">
-        <div class="fm-modal-box">
-            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
-                <h3 style="margin:0; font-size:1.05rem; color:#003366;"><i class="fa-solid fa-wand-magic-sparkles"></i> Buat dari Template Formulir</h3>
-                <button type="button" id="btnCloseTemplateModal" class="fm-btn fm-btn-ghost fm-btn-sm"><i class="fa-solid fa-xmark"></i></button>
-            </div>
-            <div style="display:grid; gap:10px;">
-                <button type="button" class="fm-choice-label" data-tpl="blank" style="justify-content:space-between;">
-                    <div><strong>Formulir Kosong</strong><div style="font-size:0.74rem; color:#64748b;">Mulai dari 1 bagian dan 1 soal kosong</div></div>
-                    <i class="fa-solid fa-chevron-right"></i>
-                </button>
-                <button type="button" class="fm-choice-label" data-tpl="event_paid" style="justify-content:space-between;">
-                    <div><strong>Pendaftaran Event + Pembayaran QRIS Wajib</strong><div style="font-size:0.74rem; color:#64748b;">Multi-bagian biodata, pilihan sesi, dan QRIS wajib (harga + biaya admin)</div></div>
-                    <i class="fa-solid fa-chevron-right"></i>
-                </button>
-                <button type="button" class="fm-choice-label" data-tpl="quiz" style="justify-content:space-between;">
-                    <div><strong>Kuis / Ujian Otomatis</strong><div style="font-size:0.74rem; color:#64748b;">Mode Kuis aktif dengan poin, kunci jawaban, &amp; rilis nilai instan</div></div>
-                    <i class="fa-solid fa-chevron-right"></i>
-                </button>
-                <button type="button" class="fm-choice-label" data-tpl="survey_qr" style="justify-content:space-between;">
-                    <div><strong>Kuesioner Skala &amp; Kisi + QR Umum Sukarela</strong><div style="font-size:0.74rem; color:#64748b;">Skala linier, kisi pilihan ganda/centang, plus QR bebas tanpa total wajib</div></div>
-                    <i class="fa-solid fa-chevron-right"></i>
-                </button>
             </div>
         </div>
     </div>

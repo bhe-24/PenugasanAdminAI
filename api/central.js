@@ -4201,6 +4201,283 @@ ATURAN KETAT:
                 });
             }
 
+            // ---------------------------------------------------------
+            // [FORM 12] AI FORM ARCHITECT — BUAT / SEMPURNAKAN FORMULIR SIAP PAKAI
+            // ---------------------------------------------------------
+            case 'form-admin-ai-generate': {
+                await verifyAdminCaller(req);
+                const promptText = String(payload.prompt || '').trim().slice(0, 2500);
+                if (!promptText || promptText.length < 5) {
+                    return res.status(400).json({ error: 'Tuliskan deskripsi formulir yang ingin dibuat oleh AI (minimal 5 karakter).' });
+                }
+
+                const existingForm = payload.currentForm && typeof payload.currentForm === 'object' ? payload.currentForm : null;
+                const styleTone = String(payload.styleTone || 'profesional elegan').trim().slice(0, 60);
+                const sysPrompt = `Kamu adalah Arsitek Formulir Digital Cendekia Aksara (setara Google Forms Pro + E-Commerce QRIS).
+Tugas: Ubah instruksi admin menjadi definisi formulir JSON LENGKAP SIAP PAKAI tanpa ada bagian yang terlewat.
+
+ATURAN ANALISIS OTOMATIS KEINGINAN ADMIN:
+1. Pembayaran & Harga Item:
+   - Jika menyebut jual/beli item, buku, modul, merchandise, paket, tiket bervariasi, atau "tergantung pilihan": aktifkan payment.mode = "mandatory" (baseAmount = 0 jika total murni dari pilihan item), dan pada pertanyaan pilihan/centang/dropdown item tersebut SET enablePricing: true, enableQty: true (jika bisa beli >1), dan isi options: [{"text":"Nama Item","price":35000,"goTo":"next"}].
+   - Jika menyebut biaya pendaftaran/tiket tetap Wajib Bayar: SET payment.mode = "mandatory", payment.baseAmount = nominal (angka), adminFeeMode = "auto".
+   - Jika menyebut QR Umum / infaq / sukarela / QR biasa nominal pas tanpa gateway: SET payment.mode = "qr_umum", payment.fixedAmount = nominal (0 jika bebas).
+   - Jika tidak butuh bayar: payment.mode = "none".
+2. Aturan Pengisian & Keamanan:
+   - Jika menyebut "email", "wajib email", "kirim bukti ke email", "kuis", atau "pembayaran wajib": SET collectEmail: true.
+   - Jika menyebut "satu kali", "1 kali", "sekali saja", "tidak boleh dobel", "hanya sekali": SET limitOneResponse: true.
+   - Jika menyebut batas kuota peserta (mis. "maksimal 50 orang"): SET maxResponses: 50 (selain itu 0).
+   - Jika menyebut "publik", "untuk semua siswa", "umumkan / kirim notif": SET visibility: "public". Jika "khusus yang punya link / privat": SET visibility: "link_only".
+3. Mode Kuis:
+   - Jika meminta kuis/soal ujian/evaluasi: SET isQuiz: true, releaseScoreImmediately: true, dan beri points + correctAnswers (array string tepat sama dengan teks opsi benar) di setiap soal!
+4. Percabangan Bagian (Kondisi):
+   - Jika meminta kondisi/alur bersyarat (mis. pilih A masuk Bagian 2, pilih B langsung kirim atau ke Bagian 3), buat multi-section dan atur options[i].goTo ke "section_2" / "section_3" / "submit" / "next", serta section.afterSectionAction ke "next" atau "submit" atau "section_X".
+5. Tipe Pertanyaan yang Didukung:
+   - "short_text" (validation: "none"|"email"|"number"|"url")
+   - "paragraph"
+   - "multiple_choice" (pilihan tunggal + optional enablePricing/enableQty/allowOther/goTo)
+   - "checkboxes" (bisa pilih lebih dari 1 + optional enablePricing/enableQty/allowOther)
+   - "dropdown"
+   - "linear_scale" (scaleMin: 1, scaleMax: 5, scaleMinLabel, scaleMaxLabel)
+   - "multiple_choice_grid" / "checkbox_grid" (gridRows: [...], gridCols: [...], requireOnePerRow: true)
+   - "date", "time", "file_image" (jika butuh upload foto/bukti/dokumen gambar!)
+   - "title_desc" (blok subjudul/penjelasan informatif)
+6. Desain & Ciri Khas Gaya (${styleTone}):
+   - Pilih themeColor hex elegan yang sesuai tema ("#003366" navy resmi, "#0f766e" emerald edukasi, "#6d28d9" ungu kreatif, "#be123c" merah marun event, "#b45309" emas buku/literasi).
+   - Isi title, description (informatif & rapi), confirmMessage, closedMessage, ogTitle, ogDescription.
+
+KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
+{
+  "title": "...",
+  "description": "...",
+  "themeColor": "#003366",
+  "visibility": "link_only",
+  "collectEmail": true,
+  "limitOneResponse": false,
+  "maxResponses": 0,
+  "showProgressBar": true,
+  "shuffleQuestions": false,
+  "isQuiz": false,
+  "releaseScoreImmediately": true,
+  "ogTitle": "...",
+  "ogDescription": "...",
+  "closedMessage": "...",
+  "confirmMessage": "...",
+  "payment": {
+    "mode": "none",
+    "title": "...",
+    "fixedAmount": 0,
+    "baseAmount": 0,
+    "adminFeeMode": "auto",
+    "adminFeeValue": 0,
+    "allowFallbackManual": true,
+    "useGlobalQris": true
+  },
+  "sections": [
+    {
+      "key": "section_1",
+      "title": "...",
+      "description": "...",
+      "afterSectionAction": "next",
+      "items": [
+        {
+          "type": "short_text",
+          "title": "Nama Lengkap",
+          "description": "",
+          "required": true,
+          "validation": "none",
+          "enablePricing": false,
+          "enableQty": false,
+          "allowOther": false,
+          "options": [{"text": "Opsi 1", "price": 0, "goTo": "next"}],
+          "gridRows": [],
+          "gridCols": [],
+          "scaleMin": 1,
+          "scaleMax": 5,
+          "scaleMinLabel": "",
+          "scaleMaxLabel": "",
+          "points": 0,
+          "correctAnswers": []
+        }
+      ]
+    }
+  ],
+  "aiNotes": ["Daftar singkat fitur & aturan yang AI aktifkan otomatis"]
+}`;
+
+                const usrPrompt = existingForm
+                    ? `Sempurnakan / modifikasi formulir berikut sesuai instruksi admin:\nINSTRUKSI: ${promptText}\n\nFORMULIR SAAT INI:\n${JSON.stringify({
+                        title: existingForm.title,
+                        description: existingForm.description,
+                        visibility: existingForm.visibility,
+                        collectEmail: existingForm.collectEmail,
+                        limitOneResponse: existingForm.limitOneResponse,
+                        isQuiz: existingForm.isQuiz,
+                        payment: existingForm.payment,
+                        sections: existingForm.sections
+                    }).slice(0, 7000)}`
+                    : `INSTRUKSI ADMIN UNTUK MEMBUAT FORMULIR BARU:\n"""\n${promptText}\n"""`;
+
+                let rawAi = '';
+                try {
+                    rawAi = await generateWithFallback(sysPrompt, usrPrompt, 0.3, true, true);
+                } catch (_) {
+                    rawAi = await generateWithFallback(sysPrompt, usrPrompt, 0.3, true, false);
+                }
+                const parsed = extractJSON(rawAi);
+                if (!parsed || typeof parsed !== 'object') {
+                    return res.status(500).json({ error: 'AI tidak menghasilkan struktur formulir yang valid. Coba ulangi dengan deskripsi lebih spesifik.' });
+                }
+
+                const ALLOWED_TYPES = new Set([
+                    'short_text', 'paragraph', 'multiple_choice', 'checkboxes', 'dropdown',
+                    'linear_scale', 'multiple_choice_grid', 'checkbox_grid', 'date', 'time',
+                    'file_image', 'title_desc', 'image_block', 'video_block'
+                ]);
+
+                const stamp = Date.now().toString(36);
+                const rawSections = Array.isArray(parsed.sections) && parsed.sections.length
+                    ? parsed.sections
+                    : [{ title: 'Bagian 1: Informasi Utama', description: '', afterSectionAction: 'next', items: [{ type: 'short_text', title: 'Nama Lengkap', required: true }] }];
+
+                const secIds = rawSections.map((_, idx) => `sec_${stamp}_${idx + 1}`);
+                const secKeyToId = new Map();
+                rawSections.forEach((s, idx) => {
+                    secKeyToId.set(`section_${idx + 1}`, secIds[idx]);
+                    if (s?.key) secKeyToId.set(String(s.key), secIds[idx]);
+                    if (s?.id) secKeyToId.set(String(s.id), secIds[idx]);
+                });
+
+                const resolveJump = (rawTarget) => {
+                    const t = String(rawTarget || 'next').trim();
+                    if (t === 'submit' || t === 'next') return t;
+                    const cleanTarget = t.replace(/^jump:/, '');
+                    if (secKeyToId.has(cleanTarget)) return `jump:${secKeyToId.get(cleanTarget)}`;
+                    const mNum = cleanTarget.match(/(\d+)/);
+                    if (mNum) {
+                        const n = parseInt(mNum[1], 10);
+                        if (n >= 1 && n <= secIds.length) return `jump:${secIds[n - 1]}`;
+                    }
+                    return 'next';
+                };
+
+                let totalQuestions = 0;
+                let hasPricedItem = false;
+                const normSections = rawSections.map((s, sIdx) => {
+                    const rawItems = Array.isArray(s?.items) ? s.items : [];
+                    const normItems = rawItems.map((it, qIdx) => {
+                        totalQuestions++;
+                        const t = ALLOWED_TYPES.has(it?.type) ? it.type : 'short_text';
+                        const isChoice = ['multiple_choice', 'checkboxes', 'dropdown'].includes(t);
+                        const rawOpts = Array.isArray(it?.options) ? it.options : [];
+                        const normOpts = isChoice
+                            ? (rawOpts.length ? rawOpts : [{ text: 'Opsi 1' }, { text: 'Opsi 2' }]).map((o, oIdx) => {
+                                const price = Math.max(0, Math.round(Number(o?.price) || 0));
+                                if (price > 0) hasPricedItem = true;
+                                return {
+                                    id: `opt_${stamp}_${sIdx}_${qIdx}_${oIdx}`,
+                                    text: String(o?.text ?? o ?? `Opsi ${oIdx + 1}`).slice(0, 180),
+                                    price,
+                                    goTo: (t === 'multiple_choice' || t === 'dropdown') ? resolveJump(o?.goTo) : 'next'
+                                };
+                            })
+                            : [];
+                        const enablePricing = isChoice && (Boolean(it?.enablePricing) || normOpts.some(o => o.price > 0));
+                        const enableQty = enablePricing && Boolean(it?.enableQty);
+                        return {
+                            id: `q_${stamp}_${sIdx}_${qIdx}`,
+                            type: t,
+                            title: String(it?.title || `Pertanyaan ${qIdx + 1}`).slice(0, 200),
+                            description: String(it?.description || '').slice(0, 500),
+                            required: Boolean(it?.required),
+                            options: normOpts,
+                            enablePricing,
+                            enableQty,
+                            allowOther: isChoice && t !== 'dropdown' && Boolean(it?.allowOther),
+                            shuffleOptions: Boolean(it?.shuffleOptions),
+                            validation: ['none', 'email', 'number', 'url'].includes(it?.validation) ? it.validation : 'none',
+                            gridRows: Array.isArray(it?.gridRows) ? it.gridRows.map(String).slice(0, 15) : [],
+                            gridCols: Array.isArray(it?.gridCols) ? it.gridCols.map(String).slice(0, 15) : [],
+                            requireOnePerRow: it?.requireOnePerRow !== false,
+                            scaleMin: Number(it?.scaleMin) === 0 ? 0 : 1,
+                            scaleMax: Math.min(10, Math.max(2, parseInt(it?.scaleMax, 10) || 5)),
+                            scaleMinLabel: String(it?.scaleMinLabel || '').slice(0, 60),
+                            scaleMaxLabel: String(it?.scaleMaxLabel || '').slice(0, 60),
+                            videoUrl: t === 'video_block' ? String(it?.videoUrl || '').slice(0, 240) : '',
+                            imageBase64: '',
+                            points: Math.max(0, parseInt(it?.points, 10) || 0),
+                            correctAnswers: Array.isArray(it?.correctAnswers) ? it.correctAnswers.map(String) : []
+                        };
+                    });
+                    return {
+                        id: secIds[sIdx],
+                        title: String(s?.title || `Bagian ${sIdx + 1}`).slice(0, 140),
+                        description: String(s?.description || '').slice(0, 400),
+                        afterSectionAction: resolveJump(s?.afterSectionAction),
+                        items: normItems
+                    };
+                });
+
+                const rawPay = parsed.payment || {};
+                let payMode = ['none', 'qr_umum', 'mandatory'].includes(rawPay.mode) ? rawPay.mode : 'none';
+                if (hasPricedItem) payMode = 'mandatory';
+
+                const shortCode = sanitizeSlugInput(payload.desiredSlug) || randomShortCode(7);
+                const formOut = {
+                    ...(existingForm || {}),
+                    slug: existingForm?.slug || shortCode.toLowerCase(),
+                    displaySlug: existingForm?.displaySlug || shortCode,
+                    title: String(parsed.title || 'Formulir Cendekia Aksara').slice(0, 160),
+                    description: String(parsed.description || '').slice(0, 2000),
+                    headerImage: typeof payload.headerImage === 'string' && payload.headerImage.startsWith('data:image/')
+                        ? payload.headerImage.slice(0, 320000)
+                        : (existingForm?.headerImage || ''),
+                    themeColor: /^#[0-9a-f]{6}$/i.test(String(parsed.themeColor || '')) ? parsed.themeColor : '#003366',
+                    visibility: parsed.visibility === 'public' ? 'public' : 'link_only',
+                    status: 'active',
+                    startsAt: String(parsed.startsAt || existingForm?.startsAt || ''),
+                    expiresAt: String(parsed.expiresAt || existingForm?.expiresAt || ''),
+                    maxResponses: Math.max(0, parseInt(parsed.maxResponses, 10) || 0),
+                    closedMessage: String(parsed.closedMessage || 'Maaf, formulir ini sudah ditutup atau mencapai batas responden.').slice(0, 400),
+                    confirmMessage: String(parsed.confirmMessage || 'Terima kasih! Jawaban Anda telah kami catat.').slice(0, 600),
+                    collectEmail: Boolean(parsed.collectEmail),
+                    limitOneResponse: Boolean(parsed.limitOneResponse),
+                    showProgressBar: parsed.showProgressBar !== false,
+                    shuffleQuestions: Boolean(parsed.shuffleQuestions),
+                    isQuiz: Boolean(parsed.isQuiz),
+                    releaseScoreImmediately: parsed.releaseScoreImmediately !== false,
+                    ogTitle: String(parsed.ogTitle || parsed.title || '').slice(0, 140),
+                    ogDescription: String(parsed.ogDescription || parsed.description || '').slice(0, 260),
+                    ogImage: existingForm?.ogImage || '',
+                    subdomainHost: existingForm?.subdomainHost || 'form.edu-cendekia.my.id',
+                    payment: {
+                        mode: payMode,
+                        title: String(rawPay.title || (payMode === 'qr_umum' ? 'Scan QRIS Pembayaran' : 'Pembayaran Formulir')).slice(0, 120),
+                        description: '',
+                        fixedAmount: Math.max(0, Math.round(Number(rawPay.fixedAmount) || 0)),
+                        baseAmount: Math.max(0, Math.round(Number(rawPay.baseAmount) || 0)),
+                        adminFeeMode: ['auto', 'fixed', 'percent', 'none'].includes(rawPay.adminFeeMode) ? rawPay.adminFeeMode : 'auto',
+                        adminFeeValue: Math.max(0, Number(rawPay.adminFeeValue) || 0),
+                        allowFallbackManual: rawPay.allowFallbackManual !== false,
+                        useGlobalQris: rawPay.useGlobalQris !== false,
+                        qrImage: existingForm?.payment?.qrImage || ''
+                    },
+                    responseCount: existingForm?.responseCount || 0,
+                    sections: normSections
+                };
+
+                const aiSummary = Array.isArray(parsed.aiNotes) && parsed.aiNotes.length
+                    ? parsed.aiNotes.map(x => String(x).slice(0, 160))
+                    : [
+                        `${normSections.length} bagian & ${totalQuestions} elemen pertanyaan dibuat otomatis`,
+                        formOut.payment.mode === 'mandatory' ? (hasPricedItem ? 'QRIS Gateway Otomatis aktif (mendukung harga item/buku & Qty)' : `QRIS Gateway Wajib aktif (Rp ${formOut.payment.baseAmount.toLocaleString('id-ID')})`) : (formOut.payment.mode === 'qr_umum' ? 'QR Umum aktif' : 'Tanpa pembayaran'),
+                        formOut.collectEmail ? 'Pengumpulan email wajib aktif' : 'Email bebas / opsional',
+                        formOut.limitOneResponse ? 'Pembatasan 1 tanggapan per pengguna aktif' : 'Pengisian ganda diizinkan',
+                        formOut.isQuiz ? 'Mode Kuis & Kunci Jawaban aktif' : 'Mode Formulir standar'
+                    ];
+
+                return res.status(200).json({ ok: true, form: formOut, aiSummary });
+            }
+
             default:
                 return res.status(404).json({ error: `Action '${action}' tidak dikenali oleh sistem API Central.` });
         }

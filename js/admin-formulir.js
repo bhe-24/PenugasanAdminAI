@@ -39,6 +39,206 @@ let activeRespSubView = 'summary';
 let activeIndividualIdx = 0;
 let activeCharts = [];
 let shareModalTargetForm = null;
+
+// -------------------- MULTI-PAGE STATE & LOCAL DRAFT SYNC --------------------
+const PAGE_MODE = document.body?.dataset?.fmPage || 'dashboard';
+const URL_PARAMS = new URLSearchParams(window.location.search);
+let studioUrlId = (URL_PARAMS.get('id') || '').trim().toLowerCase().replace(/[^a-z0-9\-_]/g, '');
+let isNewDraftUrl = URL_PARAMS.get('new') === '1';
+const DRAFT_PREFIX = 'cendekia_form_draft_v1:';
+const AI_SUMMARY_PREFIX = 'cendekia_form_aisum_v1:';
+let currentAiHeaderImageB64 = '';
+
+function getStudioKeyId() {
+    return studioUrlId || sanitizeSlug(activeForm?.previousSlug || activeForm?.slug || activeForm?.displaySlug || '') || 'draft';
+}
+
+function getStudioPageUrl(tabKey, idKey, newFlag = false) {
+    const fileMap = {
+        editor: '/admin/formulir-editor.html',
+        responses: '/admin/formulir-jawaban.html',
+        settings: '/admin/formulir-setelan.html'
+    };
+    const path = fileMap[tabKey] || fileMap.editor;
+    return `${path}?id=${encodeURIComponent(idKey)}${newFlag ? '&new=1' : ''}`;
+}
+
+function saveFormDraftLocal(formObj, keyOverride, showNotice = true) {
+    if (!formObj) return;
+    const key = keyOverride || getStudioKeyId();
+    if (!key) return;
+    try {
+        localStorage.setItem(`${DRAFT_PREFIX}${key}`, JSON.stringify(formObj));
+        if (showNotice && !isNewDraftUrl) {
+            document.getElementById('unsavedDraftNotice')?.classList.remove('fm-hidden');
+        }
+    } catch (_) {}
+}
+
+function loadFormDraftLocal(key) {
+    if (!key) return null;
+    try {
+        const raw = localStorage.getItem(`${DRAFT_PREFIX}${key}`);
+        return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function clearFormDraftLocal(key, clearAiSummary = false) {
+    if (!key) return;
+    try {
+        localStorage.removeItem(`${DRAFT_PREFIX}${key}`);
+        if (clearAiSummary) localStorage.removeItem(`${AI_SUMMARY_PREFIX}${key}`);
+    } catch (_) {}
+    document.getElementById('unsavedDraftNotice')?.classList.add('fm-hidden');
+}
+
+function saveAiSummaryLocal(key, summaryLines) {
+    if (!key || !Array.isArray(summaryLines) || !summaryLines.length) return;
+    try {
+        localStorage.setItem(`${AI_SUMMARY_PREFIX}${key}`, JSON.stringify(summaryLines));
+    } catch (_) {}
+}
+
+function loadAiSummaryLocal(key) {
+    if (!key) return null;
+    try {
+        const raw = localStorage.getItem(`${AI_SUMMARY_PREFIX}${key}`);
+        const parsed = raw ? JSON.parse(raw) : null;
+        return Array.isArray(parsed) && parsed.length ? parsed : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function renderAiSummaryBanner(lines) {
+    const el = document.getElementById('aiSummaryBanner');
+    if (!el) return;
+    if (!Array.isArray(lines) || !lines.length) {
+        el.classList.add('fm-hidden');
+        el.innerHTML = '';
+        return;
+    }
+    el.classList.remove('fm-hidden');
+    el.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
+            <div>
+                <div style="font-weight:800; color:#4c1d95; font-size:0.86rem; margin-bottom:4px;">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i> Ringkasan Konfigurasi Otomatis AI
+                </div>
+                <ul style="margin:0; padding-left:18px; font-size:0.78rem; color:#3b0764; line-height:1.5;">
+                    ${lines.map(x => `<li>${escHtml(x)}</li>`).join('')}
+                </ul>
+            </div>
+            <button type="button" id="btnDismissAiBanner" class="fm-btn fm-btn-ghost fm-btn-sm" title="Tutup ringkasan"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+    `;
+    document.getElementById('btnDismissAiBanner')?.addEventListener('click', () => {
+        el.classList.add('fm-hidden');
+        try { localStorage.removeItem(`${AI_SUMMARY_PREFIX}${getStudioKeyId()}`); } catch (_) {}
+    });
+}
+
+function markDraftDirty() {
+    if (!activeForm || PAGE_MODE === 'dashboard') return;
+    saveFormDraftLocal(activeForm, getStudioKeyId(), !isNewDraftUrl);
+}
+
+function navigateToNewFormPage(formObj, aiSummary = null) {
+    const code = sanitizeSlug(formObj.slug || formObj.displaySlug || gen7Code()) || gen7Code().toLowerCase();
+    formObj.displaySlug = formObj.displaySlug || code;
+    formObj.slug = formObj.slug || code;
+    formObj.previousSlug = '';
+    saveFormDraftLocal(formObj, code, false);
+    if (Array.isArray(aiSummary) && aiSummary.length) {
+        saveAiSummaryLocal(code, aiSummary);
+    }
+    window.location.href = getStudioPageUrl('editor', code, true);
+}
+
+function renderStudioContextShell(activeTabKey, formObj) {
+    const shell = document.getElementById('studioContextShell');
+    if (!shell || !formObj) return;
+    const idKey = getStudioKeyId();
+    const newFlag = isNewDraftUrl && !formObj.previousSlug;
+    const st = getEffectiveStatus(formObj);
+    const showSlug = formObj.slug || formObj.displaySlug || idKey;
+    const statusCls = st === 'active' ? 'fm-badge-public' : 'fm-badge-inactive';
+    const statusLabel = newFlag && !formObj.createdAtMs
+        ? 'Draf Baru (Belum Publik)'
+        : (st === 'active' ? (formObj.visibility === 'public' ? 'Publik Aktif' : 'Aktif (Via Link)') : 'Nonaktif');
+
+    shell.innerHTML = `
+        <div class="fm-paper-card" style="margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <a href="/admin/formulir.html" class="fm-btn fm-btn-outline fm-btn-sm">
+                    <i class="fa-solid fa-arrow-left"></i> Daftar Formulir
+                </a>
+                <div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <h2 id="editorTopTitle" style="margin:0; font-size:1.05rem;">${escHtml(formObj.title || 'Formulir Baru')}</h2>
+                        <span class="fm-badge ${statusCls}" id="editorStatusBadge">${escHtml(statusLabel)}</span>
+                    </div>
+                    <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">
+                        Kode Tautan: <code id="editorSlugBadge" style="background:#f1f5f9; padding:2px 6px; border-radius:4px; color:#003366;">/f/${escHtml(showSlug)}</code>
+                        <span id="editorSizeEstimate" style="margin-left:8px;"></span>
+                    </div>
+                </div>
+            </div>
+
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btnPreviewForm" class="fm-btn fm-btn-outline fm-btn-sm">
+                    <i class="fa-regular fa-eye"></i> Pratinjau
+                </button>
+                <button type="button" id="btnOpenShareModal" class="fm-btn fm-btn-outline fm-btn-sm">
+                    <i class="fa-solid fa-qrcode"></i> Bagikan &amp; QR
+                </button>
+                <button type="button" id="btnSaveDraftOrPublish" class="fm-btn fm-btn-primary">
+                    <i class="fa-solid fa-paper-plane"></i> Simpan &amp; Publikasikan
+                </button>
+            </div>
+        </div>
+
+        <nav class="fm-editor-subtabs" aria-label="Halaman Studio Formulir">
+            <a href="${getStudioPageUrl('editor', idKey, newFlag)}" class="fm-subtab-btn ${activeTabKey === 'editor' ? 'active' : ''}" data-studio-nav="editor">
+                <i class="fa-solid fa-pen-ruler"></i> Pertanyaan &amp; Desain
+            </a>
+            <a href="${getStudioPageUrl('responses', idKey, newFlag)}" class="fm-subtab-btn ${activeTabKey === 'responses' ? 'active' : ''}" data-studio-nav="responses">
+                <i class="fa-solid fa-chart-pie"></i> Grafik &amp; Jawaban <span class="fm-count-pill" id="editorResponseCountBadge">${Number(formObj.responseCount) || 0}</span>
+            </a>
+            <a href="${getStudioPageUrl('settings', idKey, newFlag)}" class="fm-subtab-btn ${activeTabKey === 'settings' ? 'active' : ''}" data-studio-nav="settings">
+                <i class="fa-solid fa-sliders"></i> Setelan, QR &amp; Jadwal
+            </a>
+        </nav>
+    `;
+
+    shell.querySelectorAll('a[data-studio-nav]').forEach(link => {
+        link.addEventListener('click', () => {
+            collectSettingsIntoActiveForm();
+            saveFormDraftLocal(activeForm, idKey, !newFlag);
+        });
+    });
+
+    document.getElementById('btnSaveDraftOrPublish')?.addEventListener('click', saveActiveForm);
+    document.getElementById('btnOpenShareModal')?.addEventListener('click', () => {
+        collectSettingsIntoActiveForm();
+        if (!activeForm.createdAtMs && !activeForm.previousSlug) {
+            Swal.fire('Simpan Dulu', 'Klik "Simpan & Publikasikan" terlebih dahulu agar tautan & kode QR aktif di server.', 'info');
+            return;
+        }
+        openShareModal(activeForm);
+    });
+    document.getElementById('btnPreviewForm')?.addEventListener('click', () => {
+        collectSettingsIntoActiveForm();
+        if (!activeForm.createdAtMs && !activeForm.previousSlug) {
+            Swal.fire('Simpan Dulu', 'Simpan formulir sekali terlebih dahulu sebelum membuka tautan pratinjau publik.', 'info');
+            return;
+        }
+        window.open(`/f/${activeForm.displaySlug || activeForm.slug}`, '_blank');
+    });
+    updateSizeEstimate();
+}
 const subdomainHealthCache = new Map();
 const subdomainPendingMap = new Map();
 let lastCheckedSubdomainHost = '';
@@ -391,7 +591,53 @@ function createBlankForm(tpl = 'blank') {
         ]
     };
 
-    if (tpl === 'event_paid') {
+    if (tpl === 'book_order') {
+        const secOrderId = uid('sec');
+        base.title = 'Pemesanan Buku & Paket Literasi Cendekia';
+        base.description = 'Lengkapi data diri dan pilih buku beserta jumlah (Qty) yang ingin Anda pesan. Total pembayaran otomatis dihitung untuk checkout QRIS Gateway.';
+        base.themeColor = '#b45309';
+        base.collectEmail = true;
+        base.visibility = 'link_only';
+        base.payment.mode = 'mandatory';
+        base.payment.title = 'Checkout Pembelian Buku (QRIS Gateway)';
+        base.payment.baseAmount = 0;
+        base.payment.adminFeeMode = 'auto';
+        base.sections = [
+            {
+                id: sec1Id,
+                title: 'Bagian 1: Data Pemesan',
+                description: 'Data digunakan untuk pengiriman bukti transaksi dan e-nota.',
+                afterSectionAction: 'next',
+                items: [
+                    { id: uid('q'), type: 'short_text', title: 'Nama Lengkap Pemesan', required: true, options: [] },
+                    { id: uid('q'), type: 'short_text', title: 'Nomor WhatsApp Aktif', validation: 'number', required: true, options: [] },
+                    { id: uid('q'), type: 'short_text', title: 'Kelas / Asal Instansi', required: false, options: [] }
+                ]
+            },
+            {
+                id: secOrderId,
+                title: 'Bagian 2: Pilih Judul Buku & Jumlah (Qty)',
+                description: 'Anda dapat mencentang lebih dari satu judul dan mengatur jumlah masing-masing.',
+                afterSectionAction: 'submit',
+                items: [
+                    {
+                        id: uid('q'),
+                        type: 'checkboxes',
+                        title: 'Daftar Buku Tersedia',
+                        required: true,
+                        enablePricing: true,
+                        enableQty: true,
+                        options: [
+                            { id: uid('ob1'), text: 'Antologi Puisi & Prosa Cendekia', price: 35000 },
+                            { id: uid('ob2'), text: 'Panduan Praktis Menulis Efektif', price: 45000 },
+                            { id: uid('ob3'), text: 'Paket Bundling Hemat (2 Buku)', price: 70000 }
+                        ]
+                    },
+                    { id: uid('q'), type: 'paragraph', title: 'Alamat Pengiriman / Catatan Khusus (Opsional)', required: false, options: [] }
+                ]
+            }
+        ];
+    } else if (tpl === 'event_paid') {
         base.title = 'Pendaftaran Webinar & Workshop Literasi';
         base.description = 'Silakan lengkapi data diri dan selesaikan biaya registrasi via QRIS.';
         base.collectEmail = true;
@@ -464,10 +710,11 @@ function createBlankForm(tpl = 'blank') {
             }
         ];
     } else if (tpl === 'survey_qr') {
-        base.title = 'Survei Kepuasan & Dukungan Komunitas';
+        base.title = 'Survei Kepuasan & Kontribusi Komunitas';
         base.description = 'Penilaian Anda membantu kami meningkatkan kualitas program Cendekia Aksara.';
         base.payment.mode = 'qr_umum';
-        base.payment.title = 'Dukungan Sukarela (QR Umum / Opsional)';
+        base.payment.title = 'Pembayaran Umum Langsung (Rp 35.000)';
+        base.payment.fixedAmount = 35000;
         base.sections[0].items = [
             { id: uid('q'), type: 'linear_scale', title: 'Seberapa puas Anda dengan program bulan ini?', required: true, scaleMin: 1, scaleMax: 5, scaleMinLabel: 'Kurang Puas', scaleMaxLabel: 'Sangat Puas' },
             {
@@ -571,9 +818,10 @@ function renderFormsDashboard() {
             `;
         } else {
             actionBtns = `
-                <button type="button" class="fm-btn fm-btn-primary fm-btn-sm" data-act="edit" data-slug="${escHtml(f.slug)}"><i class="fa-solid fa-pen"></i> Edit</button>
-                <button type="button" class="fm-btn fm-btn-outline fm-btn-sm" data-act="responses" data-slug="${escHtml(f.slug)}"><i class="fa-solid fa-chart-column"></i> Grafik &amp; Jawaban</button>
-                <button type="button" class="fm-btn fm-btn-outline fm-btn-sm" data-act="share" data-slug="${escHtml(f.slug)}"><i class="fa-solid fa-qrcode"></i> Bagikan &amp; QR</button>
+                <a href="${getStudioPageUrl('editor', f.slug)}" class="fm-btn fm-btn-primary fm-btn-sm"><i class="fa-solid fa-pen"></i> Edit</a>
+                <a href="${getStudioPageUrl('responses', f.slug)}" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-chart-column"></i> Grafik &amp; Jawaban</a>
+                <a href="${getStudioPageUrl('settings', f.slug)}" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-sliders"></i> Setelan &amp; QR</a>
+                <button type="button" class="fm-btn fm-btn-outline fm-btn-sm" data-act="share" data-slug="${escHtml(f.slug)}"><i class="fa-solid fa-qrcode"></i> Bagikan</button>
                 ${f._eff === 'active'
                     ? `<button type="button" class="fm-btn fm-btn-outline fm-btn-sm" data-act="disable" data-slug="${escHtml(f.slug)}" title="Matikan formulir"><i class="fa-solid fa-pause"></i></button>`
                     : `<button type="button" class="fm-btn fm-btn-success fm-btn-sm" data-act="enable" data-slug="${escHtml(f.slug)}" title="Aktifkan kembali"><i class="fa-solid fa-play"></i></button>`}
@@ -610,8 +858,18 @@ async function handleCardStatusAction(slug, action) {
     const target = allForms.find(x => x.slug === slug);
     if (!target) return;
 
-    if (action === 'edit') return openEditor(target, 'questions');
-    if (action === 'responses') return openEditor(target, 'responses');
+    if (action === 'edit') {
+        window.location.href = getStudioPageUrl('editor', target.slug);
+        return;
+    }
+    if (action === 'responses') {
+        window.location.href = getStudioPageUrl('responses', target.slug);
+        return;
+    }
+    if (action === 'settings') {
+        window.location.href = getStudioPageUrl('settings', target.slug);
+        return;
+    }
     if (action === 'share') return openShareModal(target);
 
     if (action === 'purge') {
@@ -681,9 +939,72 @@ function applyThemeCss(colorHex) {
     document.documentElement.style.setProperty('--fm-theme', col);
 }
 
-function openEditor(formData, initialSubtab = 'questions') {
-    activeForm = JSON.parse(JSON.stringify(formData));
-    activeForm.previousSlug = formData.slug || '';
+async function fetchSingleFormForAdmin(slugKey) {
+    const clean = sanitizeSlug(slugKey);
+    if (!clean) return null;
+    try {
+        const res = await callCentralApi('form-admin-list', {});
+        const hit = (res.forms || []).find(f =>
+            String(f.slug || '').toLowerCase() === clean ||
+            String(f.displaySlug || '').toLowerCase() === clean
+        );
+        if (hit) return hit;
+    } catch (_) {}
+    try {
+        const snap = await getDoc(doc(db, 'forms', clean));
+        if (snap.exists()) return { id: snap.id, ...snap.data() };
+    } catch (_) {}
+    return null;
+}
+
+function showSubpageErrorBox(title, message) {
+    const loadBox = document.getElementById('pageLoadingBox');
+    if (loadBox) {
+        loadBox.classList.remove('fm-hidden');
+        loadBox.innerHTML = `
+            <div style="padding:16px 8px;">
+                <i class="fa-solid fa-triangle-exclamation" style="font-size:2rem; color:#d97706;"></i>
+                <h3 style="margin:10px 0 6px; color:#0f172a;">${escHtml(title)}</h3>
+                <p style="margin:0 0 16px; color:#475569; font-size:0.86rem;">${escHtml(message)}</p>
+                <a href="/admin/formulir.html" class="fm-btn fm-btn-primary"><i class="fa-solid fa-arrow-left"></i> Kembali ke Daftar Formulir</a>
+            </div>
+        `;
+    }
+}
+
+async function bootSubPage(mode) {
+    if (!studioUrlId) {
+        showSubpageErrorBox('Kode Formulir Tidak Ditemukan', 'Pilih salah satu formulir dari daftar atau buat formulir baru terlebih dahulu.');
+        return;
+    }
+
+    const localDraft = loadFormDraftLocal(studioUrlId);
+    const serverForm = isNewDraftUrl ? null : await fetchSingleFormForAdmin(studioUrlId);
+
+    if (localDraft) {
+        activeForm = JSON.parse(JSON.stringify(localDraft));
+        if (!activeForm.previousSlug && serverForm?.slug) {
+            activeForm.previousSlug = serverForm.slug;
+            activeForm.createdAtMs = serverForm.createdAtMs || activeForm.createdAtMs;
+            activeForm.responseCount = serverForm.responseCount || 0;
+        }
+        if (!isNewDraftUrl && serverForm) {
+            document.getElementById('unsavedDraftNotice')?.classList.remove('fm-hidden');
+        }
+    } else if (serverForm) {
+        activeForm = JSON.parse(JSON.stringify(serverForm));
+        activeForm.previousSlug = serverForm.slug || '';
+    } else if (isNewDraftUrl) {
+        activeForm = createBlankForm('blank');
+        activeForm.displaySlug = studioUrlId;
+        activeForm.slug = studioUrlId;
+        activeForm.previousSlug = '';
+        saveFormDraftLocal(activeForm, studioUrlId, false);
+    } else {
+        showSubpageErrorBox('Formulir Tidak Ditemukan', `Formulir dengan kode "${studioUrlId}" tidak ada atau sudah dihapus permanen.`);
+        return;
+    }
+
     if (!Array.isArray(activeForm.sections) || activeForm.sections.length === 0) {
         activeForm.sections = createBlankForm().sections;
     }
@@ -691,13 +1012,35 @@ function openEditor(formData, initialSubtab = 'questions') {
     focusedItemId = firstItem ? firstItem.id : null;
 
     applyThemeCss(activeForm.themeColor);
-    document.getElementById('dashboardHeroBar').classList.add('fm-hidden');
-    document.getElementById('viewDashboard').classList.add('fm-hidden');
-    document.getElementById('viewEditor').classList.remove('fm-hidden');
+    document.getElementById('pageLoadingBox')?.classList.add('fm-hidden');
 
-    syncHeaderAndSettingsInputs();
-    renderSectionsBuilder();
-    switchEditorSubtab(initialSubtab);
+    renderStudioContextShell(mode, activeForm);
+    renderAiSummaryBanner(loadAiSummaryLocal(studioUrlId));
+
+    if (mode === 'editor') {
+        document.getElementById('subtabQuestions')?.classList.remove('fm-hidden');
+        syncHeaderAndSettingsInputs();
+        renderSectionsBuilder();
+    } else if (mode === 'responses') {
+        document.getElementById('subtabResponses')?.classList.remove('fm-hidden');
+        syncHeaderAndSettingsInputs();
+        await loadAndRenderResponses();
+    } else if (mode === 'settings') {
+        document.getElementById('subtabSettings')?.classList.remove('fm-hidden');
+        syncHeaderAndSettingsInputs();
+        validateSubdomainHost(activeForm.subdomainHost || 'form.edu-cendekia.my.id', false);
+    }
+}
+
+function openEditor(formData, initialSubtab = 'questions') {
+    const tabMap = { questions: 'editor', editor: 'editor', responses: 'responses', settings: 'settings' };
+    const targetTab = tabMap[initialSubtab] || 'editor';
+    const slug = sanitizeSlug(formData?.slug || formData?.displaySlug || '');
+    if (!slug) {
+        navigateToNewFormPage(formData || createBlankForm('blank'));
+        return;
+    }
+    window.location.href = getStudioPageUrl(targetTab, slug, false);
 }
 
 let cachedGlobalQrisImg = null;
@@ -752,75 +1095,95 @@ async function refreshAdminGlobalQrisPreview() {
 
 function syncHeaderAndSettingsInputs() {
     const f = activeForm;
-    document.getElementById('editorTopTitle').textContent = f.title || 'Formulir Baru';
+    if (!f) return;
+
+    const topTitleEl = document.getElementById('editorTopTitle');
+    if (topTitleEl) topTitleEl.textContent = f.title || 'Formulir Baru';
     const showSlug = f.slug || f.displaySlug || '...';
-    document.getElementById('editorSlugBadge').textContent = `/f/${showSlug}`;
-    document.getElementById('editorResponseCountBadge').textContent = f.responseCount || 0;
+    const slugBadgeEl = document.getElementById('editorSlugBadge');
+    if (slugBadgeEl) slugBadgeEl.textContent = `/f/${showSlug}`;
+    const respCountBadgeEl = document.getElementById('editorResponseCountBadge');
+    if (respCountBadgeEl) respCountBadgeEl.textContent = f.responseCount || 0;
 
     const st = getEffectiveStatus(f);
     const badge = document.getElementById('editorStatusBadge');
-    badge.className = `fm-badge ${st === 'active' ? 'fm-badge-public' : 'fm-badge-inactive'}`;
-    badge.textContent = st === 'active' ? (f.visibility === 'public' ? 'Publik Aktif' : 'Aktif (Via Link)') : 'Nonaktif';
+    if (badge) {
+        badge.className = `fm-badge ${st === 'active' ? 'fm-badge-public' : 'fm-badge-inactive'}`;
+        badge.textContent = (isNewDraftUrl && !f.createdAtMs && !f.previousSlug)
+            ? 'Draf Baru (Belum Publik)'
+            : (st === 'active' ? (f.visibility === 'public' ? 'Publik Aktif' : 'Aktif (Via Link)') : 'Nonaktif');
+    }
 
-    document.getElementById('inputFormTitle').value = f.title || '';
-    document.getElementById('inputFormDesc').value = f.description || '';
-    document.getElementById('inputCustomThemeColor').value = f.themeColor || '#003366';
+    const titleEl = document.getElementById('inputFormTitle');
+    const descEl = document.getElementById('inputFormDesc');
+    const colorEl = document.getElementById('inputCustomThemeColor');
+    if (titleEl) titleEl.value = f.title || '';
+    if (descEl) descEl.value = f.description || '';
+    if (colorEl) colorEl.value = f.themeColor || '#003366';
 
     const bannerWrap = document.getElementById('headerBannerPreviewWrap');
     const bannerImg = document.getElementById('headerBannerImg');
-    if (f.headerImage) {
-        bannerImg.src = f.headerImage;
-        bannerWrap.classList.remove('fm-hidden');
-    } else {
-        bannerImg.src = '';
-        bannerWrap.classList.add('fm-hidden');
+    if (bannerWrap && bannerImg) {
+        if (f.headerImage) {
+            bannerImg.src = f.headerImage;
+            bannerWrap.classList.remove('fm-hidden');
+        } else {
+            bannerImg.src = '';
+            bannerWrap.classList.add('fm-hidden');
+        }
     }
 
-    // Settings tab fields
-    document.querySelectorAll('input[name="cfgVisibility"]').forEach(r => { r.checked = (r.value === (f.visibility || 'link_only')); });
-    document.getElementById('notifyOnSaveRow').classList.toggle('fm-hidden', f.visibility !== 'public');
-    document.getElementById('cfgSlug').value = f.slug || '';
-    document.getElementById('cfgSubdomainHost').value = f.subdomainHost || 'form.edu-cendekia.my.id';
-    document.getElementById('cfgOgTitle').value = f.ogTitle || '';
-    document.getElementById('cfgOgDesc').value = f.ogDescription || '';
+    // Settings tab fields (hanya ada di admin/formulir-setelan.html)
+    const payModeEl = document.getElementById('cfgPayMode');
+    if (payModeEl) {
+        document.querySelectorAll('input[name="cfgVisibility"]').forEach(r => { r.checked = (r.value === (f.visibility || 'link_only')); });
+        document.getElementById('notifyOnSaveRow')?.classList.toggle('fm-hidden', f.visibility !== 'public');
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
 
-    document.getElementById('cfgPayMode').value = f.payment?.mode || 'none';
-    document.getElementById('cfgPayTitleUmum').value = f.payment?.title || 'Scan QRIS / QR Umum';
-    if (document.getElementById('cfgPayFixedAmountUmum')) {
-        document.getElementById('cfgPayFixedAmountUmum').value = Number(f.payment?.fixedAmount) || 0;
+        setVal('cfgSlug', f.slug || '');
+        setVal('cfgSubdomainHost', f.subdomainHost || 'form.edu-cendekia.my.id');
+        setVal('cfgOgTitle', f.ogTitle || '');
+        setVal('cfgOgDesc', f.ogDescription || '');
+
+        payModeEl.value = f.payment?.mode || 'none';
+        setVal('cfgPayTitleUmum', f.payment?.title || 'Scan QRIS / QR Umum');
+        setVal('cfgPayFixedAmountUmum', Number(f.payment?.fixedAmount) || 0);
+        setChk('cfgUseGlobalQris', f.payment?.useGlobalQris !== false);
+        setVal('cfgPayTitleMand', f.payment?.title || 'Pembayaran Formulir');
+        setVal('cfgPayBaseAmount', f.payment?.baseAmount ?? 15000);
+        setVal('cfgPayFeeMode', f.payment?.adminFeeMode || 'auto');
+        setVal('cfgPayFeeValue', f.payment?.adminFeeValue || 0);
+        setChk('cfgPayAllowFallback', f.payment?.allowFallbackManual !== false);
+
+        const qrPrevWrap = document.getElementById('cfgPayQrPreviewWrap');
+        const qrPrevImg = document.getElementById('cfgPayQrPreviewImg');
+        if (qrPrevWrap && qrPrevImg) {
+            if (f.payment?.qrImage) {
+                qrPrevImg.src = f.payment.qrImage;
+                qrPrevWrap.classList.remove('fm-hidden');
+            } else {
+                qrPrevImg.src = '';
+                qrPrevWrap.classList.add('fm-hidden');
+            }
+        }
+
+        setVal('cfgStartsAt', f.startsAt || '');
+        setVal('cfgExpiresAt', f.expiresAt || '');
+        setVal('cfgMaxResponses', f.maxResponses || 0);
+        setVal('cfgStatus', f.status === 'inactive' ? 'inactive' : 'active');
+        setVal('cfgClosedMessage', f.closedMessage || '');
+        setVal('cfgConfirmMessage', f.confirmMessage || '');
+        setChk('cfgCollectEmail', f.collectEmail);
+        setChk('cfgLimitOne', f.limitOneResponse);
+        setChk('cfgProgressBar', f.showProgressBar !== false);
+        setChk('cfgShuffleQ', f.shuffleQuestions);
+        setChk('cfgIsQuiz', f.isQuiz);
+        setChk('cfgReleaseScore', f.releaseScoreImmediately !== false);
+
+        refreshPaymentPanelsAndPreviews();
+        refreshAdminGlobalQrisPreview();
     }
-    document.getElementById('cfgUseGlobalQris').checked = f.payment?.useGlobalQris !== false;
-    document.getElementById('cfgPayTitleMand').value = f.payment?.title || 'Pembayaran Formulir';
-    document.getElementById('cfgPayBaseAmount').value = f.payment?.baseAmount || 15000;
-    document.getElementById('cfgPayFeeMode').value = f.payment?.adminFeeMode || 'auto';
-    document.getElementById('cfgPayFeeValue').value = f.payment?.adminFeeValue || 0;
-    document.getElementById('cfgPayAllowFallback').checked = f.payment?.allowFallbackManual !== false;
-
-    const qrPrevWrap = document.getElementById('cfgPayQrPreviewWrap');
-    const qrPrevImg = document.getElementById('cfgPayQrPreviewImg');
-    if (f.payment?.qrImage) {
-        qrPrevImg.src = f.payment.qrImage;
-        qrPrevWrap.classList.remove('fm-hidden');
-    } else {
-        qrPrevImg.src = '';
-        qrPrevWrap.classList.add('fm-hidden');
-    }
-
-    document.getElementById('cfgStartsAt').value = f.startsAt || '';
-    document.getElementById('cfgExpiresAt').value = f.expiresAt || '';
-    document.getElementById('cfgMaxResponses').value = f.maxResponses || 0;
-    document.getElementById('cfgStatus').value = f.status === 'inactive' ? 'inactive' : 'active';
-    document.getElementById('cfgClosedMessage').value = f.closedMessage || '';
-    document.getElementById('cfgConfirmMessage').value = f.confirmMessage || '';
-    document.getElementById('cfgCollectEmail').checked = Boolean(f.collectEmail);
-    document.getElementById('cfgLimitOne').checked = Boolean(f.limitOneResponse);
-    document.getElementById('cfgProgressBar').checked = f.showProgressBar !== false;
-    document.getElementById('cfgShuffleQ').checked = Boolean(f.shuffleQuestions);
-    document.getElementById('cfgIsQuiz').checked = Boolean(f.isQuiz);
-    document.getElementById('cfgReleaseScore').checked = f.releaseScoreImmediately !== false;
-
-    refreshPaymentPanelsAndPreviews();
-    refreshAdminGlobalQrisPreview();
     updateSizeEstimate();
 }
 
@@ -836,18 +1199,20 @@ function updateSizeEstimate() {
 
 function refreshPaymentPanelsAndPreviews() {
     if (!activeForm) return;
-    const mode = document.getElementById('cfgPayMode').value;
-    document.getElementById('panelPayQrUmum').classList.toggle('fm-hidden', mode !== 'qr_umum');
-    document.getElementById('panelPayMandatory').classList.toggle('fm-hidden', mode !== 'mandatory');
+    const payModeEl = document.getElementById('cfgPayMode');
+    if (!payModeEl) return;
+    const mode = payModeEl.value;
+    document.getElementById('panelPayQrUmum')?.classList.toggle('fm-hidden', mode !== 'qr_umum');
+    document.getElementById('panelPayMandatory')?.classList.toggle('fm-hidden', mode !== 'mandatory');
 
     const hasPricedItems = (activeForm.sections || []).some(sec =>
         (sec.items || []).some(it => it.enablePricing && (it.options || []).some(o => Number(o.price) > 0))
     );
     document.getElementById('payItemizedDetectBanner')?.classList.toggle('fm-hidden', !hasPricedItems);
 
-    const base = Number(document.getElementById('cfgPayBaseAmount').value) || 0;
-    const fMode = document.getElementById('cfgPayFeeMode').value;
-    const fVal = Number(document.getElementById('cfgPayFeeValue').value) || 0;
+    const base = Number(document.getElementById('cfgPayBaseAmount')?.value) || 0;
+    const fMode = document.getElementById('cfgPayFeeMode')?.value || 'auto';
+    const fVal = Number(document.getElementById('cfgPayFeeValue')?.value) || 0;
     const adminFee = calcAdminFee(base, fMode, fVal);
     const simBox = document.getElementById('payMandatorySimBox');
     if (simBox) {
@@ -861,34 +1226,42 @@ function refreshPaymentPanelsAndPreviews() {
         `;
     }
 
-    const rawSlug = sanitizeSlug(document.getElementById('cfgSlug').value);
+    const rawSlug = sanitizeSlug(document.getElementById('cfgSlug')?.value || '');
     const previewSlug = rawSlug || activeForm.displaySlug || 'kode7x';
-    const subHost = normalizeSubdomainHostInput(document.getElementById('cfgSubdomainHost').value);
+    const subHost = normalizeSubdomainHostInput(document.getElementById('cfgSubdomainHost')?.value || '');
     const origin = window.location.origin;
     const directUrl = `${origin}/f/${previewSlug}`;
     const subUrl = `https://${subHost}/${previewSlug}`;
     const health = subdomainHealthCache.get(subHost) || null;
 
-    document.getElementById('previewDirectUrl').textContent = directUrl;
-    document.getElementById('previewSubdomainUrl').textContent = subUrl;
+    const dUrlEl = document.getElementById('previewDirectUrl');
+    const sUrlEl = document.getElementById('previewSubdomainUrl');
+    if (dUrlEl) dUrlEl.textContent = directUrl;
+    if (sUrlEl) sUrlEl.textContent = subUrl;
     if (health) {
         renderSubdomainHealthBox(health, subHost);
     }
 
     // Live WhatsApp Simulator
-    const ogT = document.getElementById('cfgOgTitle').value.trim() || activeForm.title || 'Formulir Cendekia';
-    const ogD = document.getElementById('cfgOgDesc').value.trim() || activeForm.description || 'Isi formulir digital interaktif dari Cendekia Aksara.';
+    const ogT = document.getElementById('cfgOgTitle')?.value.trim() || activeForm.title || 'Formulir Cendekia';
+    const ogD = document.getElementById('cfgOgDesc')?.value.trim() || activeForm.description || 'Isi formulir digital interaktif dari Cendekia Aksara.';
     const ogI = activeForm.ogImage || activeForm.headerImage || 'https://i.imgur.com/5Srjyo4.png';
 
-    document.getElementById('waSimTitle').textContent = ogT;
-    document.getElementById('waSimDesc').textContent = ogD;
-    document.getElementById('waSimImg').src = ogI;
-    document.getElementById('waSimDomain').textContent = health?.httpOk ? subHost : window.location.host;
-    document.getElementById('waSimUrlText').textContent = health?.httpOk ? subUrl : directUrl;
+    const waTitleEl = document.getElementById('waSimTitle');
+    const waDescEl = document.getElementById('waSimDesc');
+    const waImgEl = document.getElementById('waSimImg');
+    const waDomEl = document.getElementById('waSimDomain');
+    const waUrlEl = document.getElementById('waSimUrlText');
+    if (waTitleEl) waTitleEl.textContent = ogT;
+    if (waDescEl) waDescEl.textContent = ogD;
+    if (waImgEl) waImgEl.src = ogI;
+    if (waDomEl) waDomEl.textContent = health?.httpOk ? subHost : window.location.host;
+    if (waUrlEl) waUrlEl.textContent = health?.httpOk ? subUrl : directUrl;
 }
 
 function renderSectionsBuilder() {
     const root = document.getElementById('sectionsBuilderRoot');
+    if (!root || !activeForm) return;
     const sections = activeForm.sections || [];
     const multiSec = sections.length > 1;
 
@@ -1167,12 +1540,22 @@ function renderItemCard(item, sec, iIdx, multiSec, sectionJumpOptionsHtml) {
 // -------------------- SUBTAB SWITCHING --------------------
 
 function switchEditorSubtab(tabName) {
+    if (PAGE_MODE !== 'dashboard' && activeForm) {
+        const map = { questions: 'editor', editor: 'editor', responses: 'responses', settings: 'settings' };
+        const dest = map[tabName];
+        if (dest && dest !== PAGE_MODE) {
+            collectSettingsIntoActiveForm();
+            saveFormDraftLocal(activeForm, getStudioKeyId(), !isNewDraftUrl);
+            window.location.href = getStudioPageUrl(dest, getStudioKeyId(), isNewDraftUrl && !activeForm.previousSlug);
+            return;
+        }
+    }
     document.querySelectorAll('.fm-editor-subtabs .fm-subtab-btn[data-subtab]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.subtab === tabName);
     });
-    document.getElementById('subtabQuestions').classList.toggle('fm-hidden', tabName !== 'questions');
-    document.getElementById('subtabResponses').classList.toggle('fm-hidden', tabName !== 'responses');
-    document.getElementById('subtabSettings').classList.toggle('fm-hidden', tabName !== 'settings');
+    document.getElementById('subtabQuestions')?.classList.toggle('fm-hidden', tabName !== 'questions');
+    document.getElementById('subtabResponses')?.classList.toggle('fm-hidden', tabName !== 'responses');
+    document.getElementById('subtabSettings')?.classList.toggle('fm-hidden', tabName !== 'settings');
 
     if (tabName === 'responses') {
         loadAndRenderResponses();
@@ -1225,58 +1608,98 @@ function addItemToFocusedSection(kind) {
     targetSec.items.splice(insertIdx, 0, newItem);
     focusedItemId = newItem.id;
     renderSectionsBuilder();
+    markDraftDirty();
 }
 
 // -------------------- SAVE & PUBLISH FORM --------------------
 
 function collectSettingsIntoActiveForm() {
     if (!activeForm) return;
-    activeForm.title = document.getElementById('inputFormTitle').value.trim() || 'Formulir Tanpa Judul';
-    activeForm.description = document.getElementById('inputFormDesc').value.trim();
+    const valOrNull = (id) => {
+        const el = document.getElementById(id);
+        return el ? el.value : null;
+    };
+    const chkOrNull = (id) => {
+        const el = document.getElementById(id);
+        return el ? Boolean(el.checked) : null;
+    };
 
-    const vis = document.querySelector('input[name="cfgVisibility"]:checked')?.value || 'link_only';
-    activeForm.visibility = vis;
-    activeForm.slug = sanitizeSlug(document.getElementById('cfgSlug').value);
-    activeForm.subdomainHost = document.getElementById('cfgSubdomainHost').value.trim() || 'form.edu-cendekia.my.id';
-    activeForm.ogTitle = document.getElementById('cfgOgTitle').value.trim();
-    activeForm.ogDescription = document.getElementById('cfgOgDesc').value.trim();
+    const tVal = valOrNull('inputFormTitle');
+    if (tVal !== null) activeForm.title = tVal.trim() || 'Formulir Tanpa Judul';
+    const dVal = valOrNull('inputFormDesc');
+    if (dVal !== null) activeForm.description = dVal.trim();
 
-    activeForm.payment = activeForm.payment || {};
-    activeForm.payment.mode = document.getElementById('cfgPayMode').value;
-    activeForm.payment.title = activeForm.payment.mode === 'mandatory'
-        ? (document.getElementById('cfgPayTitleMand').value.trim() || 'Pembayaran Formulir')
-        : (document.getElementById('cfgPayTitleUmum').value.trim() || 'Scan QRIS / QR Umum');
-    activeForm.payment.fixedAmount = Math.max(0, Math.round(Number(document.getElementById('cfgPayFixedAmountUmum')?.value) || 0));
-    activeForm.payment.useGlobalQris = document.getElementById('cfgUseGlobalQris').checked;
-    activeForm.payment.baseAmount = Math.max(0, Number(document.getElementById('cfgPayBaseAmount').value) || 0);
-    activeForm.payment.adminFeeMode = document.getElementById('cfgPayFeeMode').value;
-    activeForm.payment.adminFeeValue = Math.max(0, Number(document.getElementById('cfgPayFeeValue').value) || 0);
-    activeForm.payment.allowFallbackManual = document.getElementById('cfgPayAllowFallback').checked;
+    const visEl = document.querySelector('input[name="cfgVisibility"]:checked');
+    if (visEl) activeForm.visibility = visEl.value;
 
-    activeForm.startsAt = document.getElementById('cfgStartsAt').value;
-    activeForm.startsAtMs = activeForm.startsAt ? new Date(activeForm.startsAt).getTime() : 0;
-    activeForm.expiresAt = document.getElementById('cfgExpiresAt').value;
-    activeForm.expiresAtMs = activeForm.expiresAt ? new Date(activeForm.expiresAt).getTime() : 0;
-    activeForm.maxResponses = Math.max(0, parseInt(document.getElementById('cfgMaxResponses').value, 10) || 0);
-    activeForm.status = document.getElementById('cfgStatus').value;
-    activeForm.closedMessage = document.getElementById('cfgClosedMessage').value.trim() || 'Maaf, formulir ini sudah ditutup.';
-    activeForm.confirmMessage = document.getElementById('cfgConfirmMessage').value.trim() || 'Terima kasih! Jawaban Anda telah kami terima.';
-    activeForm.collectEmail = document.getElementById('cfgCollectEmail').checked;
-    activeForm.limitOneResponse = document.getElementById('cfgLimitOne').checked;
-    activeForm.showProgressBar = document.getElementById('cfgProgressBar').checked;
-    activeForm.shuffleQuestions = document.getElementById('cfgShuffleQ').checked;
-    activeForm.isQuiz = document.getElementById('cfgIsQuiz').checked;
-    activeForm.releaseScoreImmediately = document.getElementById('cfgReleaseScore').checked;
+    const slugVal = valOrNull('cfgSlug');
+    if (slugVal !== null) activeForm.slug = sanitizeSlug(slugVal);
+    const subVal = valOrNull('cfgSubdomainHost');
+    if (subVal !== null) activeForm.subdomainHost = subVal.trim() || 'form.edu-cendekia.my.id';
+    const ogT = valOrNull('cfgOgTitle');
+    if (ogT !== null) activeForm.ogTitle = ogT.trim();
+    const ogD = valOrNull('cfgOgDesc');
+    if (ogD !== null) activeForm.ogDescription = ogD.trim();
+
+    if (document.getElementById('cfgPayMode')) {
+        activeForm.payment = activeForm.payment || {};
+        activeForm.payment.mode = valOrNull('cfgPayMode') || 'none';
+        activeForm.payment.title = activeForm.payment.mode === 'mandatory'
+            ? ((valOrNull('cfgPayTitleMand') || '').trim() || 'Pembayaran Formulir')
+            : ((valOrNull('cfgPayTitleUmum') || '').trim() || 'Scan QRIS / QR Umum');
+        activeForm.payment.fixedAmount = Math.max(0, Math.round(Number(valOrNull('cfgPayFixedAmountUmum')) || 0));
+        activeForm.payment.useGlobalQris = chkOrNull('cfgUseGlobalQris') !== false;
+        activeForm.payment.baseAmount = Math.max(0, Number(valOrNull('cfgPayBaseAmount')) || 0);
+        activeForm.payment.adminFeeMode = valOrNull('cfgPayFeeMode') || 'auto';
+        activeForm.payment.adminFeeValue = Math.max(0, Number(valOrNull('cfgPayFeeValue')) || 0);
+        activeForm.payment.allowFallbackManual = chkOrNull('cfgPayAllowFallback') !== false;
+    }
+
+    const stVal = valOrNull('cfgStartsAt');
+    if (stVal !== null) {
+        activeForm.startsAt = stVal;
+        activeForm.startsAtMs = stVal ? new Date(stVal).getTime() : 0;
+    }
+    const exVal = valOrNull('cfgExpiresAt');
+    if (exVal !== null) {
+        activeForm.expiresAt = exVal;
+        activeForm.expiresAtMs = exVal ? new Date(exVal).getTime() : 0;
+    }
+    const maxR = valOrNull('cfgMaxResponses');
+    if (maxR !== null) activeForm.maxResponses = Math.max(0, parseInt(maxR, 10) || 0);
+    const statVal = valOrNull('cfgStatus');
+    if (statVal !== null) activeForm.status = statVal;
+    const clMsg = valOrNull('cfgClosedMessage');
+    if (clMsg !== null) activeForm.closedMessage = clMsg.trim() || 'Maaf, formulir ini sudah ditutup.';
+    const cfMsg = valOrNull('cfgConfirmMessage');
+    if (cfMsg !== null) activeForm.confirmMessage = cfMsg.trim() || 'Terima kasih! Jawaban Anda telah kami terima.';
+
+    const cEmail = chkOrNull('cfgCollectEmail');
+    if (cEmail !== null) activeForm.collectEmail = cEmail;
+    const cLim = chkOrNull('cfgLimitOne');
+    if (cLim !== null) activeForm.limitOneResponse = cLim;
+    const cProg = chkOrNull('cfgProgressBar');
+    if (cProg !== null) activeForm.showProgressBar = cProg;
+    const cShuf = chkOrNull('cfgShuffleQ');
+    if (cShuf !== null) activeForm.shuffleQuestions = cShuf;
+    const cQuiz = chkOrNull('cfgIsQuiz');
+    if (cQuiz !== null) activeForm.isQuiz = cQuiz;
+    const cRel = chkOrNull('cfgReleaseScore');
+    if (cRel !== null) activeForm.releaseScoreImmediately = cRel;
 }
 
 async function saveActiveForm() {
     if (!activeForm) return;
     collectSettingsIntoActiveForm();
 
-    const notifyPublicNow = activeForm.visibility === 'public' && document.getElementById('cfgNotifyPublicNow').checked;
+    const oldKey = getStudioKeyId();
+    const notifyCheckbox = document.getElementById('cfgNotifyPublicNow');
+    const notifyPublicNow = activeForm.visibility === 'public' && Boolean(notifyCheckbox ? notifyCheckbox.checked : false);
     const btn = document.getElementById('btnSaveDraftOrPublish');
-    btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Menyimpan...';
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Menyimpan...';
+    }
 
     try {
         let savedForm = null;
@@ -1327,10 +1750,25 @@ async function saveActiveForm() {
             savedForm = activeForm;
         }
 
+        const prevSlug = activeForm.previousSlug || '';
         activeForm = JSON.parse(JSON.stringify(savedForm));
         activeForm.previousSlug = savedForm.slug;
+
+        clearFormDraftLocal(oldKey, false);
+        if (prevSlug && prevSlug !== savedForm.slug) clearFormDraftLocal(prevSlug, false);
+        clearFormDraftLocal(savedForm.slug, false);
+
+        studioUrlId = savedForm.slug;
+        isNewDraftUrl = false;
+        if (PAGE_MODE !== 'dashboard' && window.history?.replaceState) {
+            window.history.replaceState(null, '', `${window.location.pathname}?id=${encodeURIComponent(savedForm.slug)}`);
+        }
+
+        renderStudioContextShell(PAGE_MODE, activeForm);
         syncHeaderAndSettingsInputs();
-        await loadFormsList();
+        if (PAGE_MODE === 'dashboard') {
+            await loadFormsList();
+        }
 
         Swal.fire({
             icon: 'success',
@@ -1343,7 +1781,7 @@ async function saveActiveForm() {
             `,
             showCancelButton: true,
             confirmButtonText: 'Bagikan & Unduh QR HD',
-            cancelButtonText: 'Tetap di Editor',
+            cancelButtonText: 'Tetap di Halaman Ini',
             confirmButtonColor: '#003366'
         }).then(r => {
             if (r.isConfirmed) openShareModal(activeForm);
@@ -1351,8 +1789,10 @@ async function saveActiveForm() {
     } catch (err) {
         Swal.fire('Gagal Menyimpan Formulir', err.message, 'error');
     } finally {
-        btn.disabled = false;
-        btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Simpan &amp; Publikasikan';
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Simpan &amp; Publikasikan';
+        }
     }
 }
 
@@ -2008,6 +2448,12 @@ function openShareModal(formObj) {
 // -------------------- EVENT DELEGATION & BOOTSTRAP --------------------
 
 function bindEvents() {
+    const on = (id, evt, handler) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener(evt, handler);
+    };
+
+    // Dashboard controls
     document.querySelectorAll('.fm-nav-tab[data-folder]').forEach(btn => {
         btn.addEventListener('click', () => {
             document.querySelectorAll('.fm-nav-tab').forEach(b => b.classList.remove('active'));
@@ -2017,33 +2463,143 @@ function bindEvents() {
         });
     });
 
-    document.getElementById('formSearchInput').addEventListener('input', renderFormsDashboard);
-    document.getElementById('formVisibilityFilter').addEventListener('change', renderFormsDashboard);
-    document.getElementById('btnRefreshForms').addEventListener('click', loadFormsList);
+    on('formSearchInput', 'input', renderFormsDashboard);
+    on('formVisibilityFilter', 'change', renderFormsDashboard);
+    on('btnRefreshForms', 'click', loadFormsList);
 
-    document.getElementById('formsGridContainer').addEventListener('click', (e) => {
+    on('formsGridContainer', 'click', (e) => {
         const btn = e.target.closest('button[data-act]');
         if (!btn) return;
         handleCardStatusAction(btn.dataset.slug, btn.dataset.act);
     });
 
-    const startBlank = () => openEditor(createBlankForm('blank'), 'questions');
-    document.getElementById('btnTopNewForm').addEventListener('click', startBlank);
-    document.getElementById('btnEmptyCreate').addEventListener('click', startBlank);
-    document.getElementById('btnHeroTemplates').addEventListener('click', () => document.getElementById('templateModal').classList.add('open'));
-    document.getElementById('btnCloseTemplateModal').addEventListener('click', () => document.getElementById('templateModal').classList.remove('open'));
+    const startBlank = () => navigateToNewFormPage(createBlankForm('blank'));
+    on('btnTopNewForm', 'click', startBlank);
+    on('btnEmptyCreate', 'click', startBlank);
+    on('btnHeroTemplates', 'click', () => document.getElementById('templateModal')?.classList.add('open'));
+    on('btnCloseTemplateModal', 'click', () => document.getElementById('templateModal')?.classList.remove('open'));
     document.querySelectorAll('#templateModal button[data-tpl]').forEach(b => {
         b.addEventListener('click', () => {
-            document.getElementById('templateModal').classList.remove('open');
-            openEditor(createBlankForm(b.dataset.tpl), 'questions');
+            document.getElementById('templateModal')?.classList.remove('open');
+            navigateToNewFormPage(createBlankForm(b.dataset.tpl));
         });
     });
 
-    document.getElementById('btnBackToList').addEventListener('click', () => {
-        document.getElementById('viewEditor').classList.add('fm-hidden');
-        document.getElementById('dashboardHeroBar').classList.remove('fm-hidden');
-        document.getElementById('viewDashboard').classList.remove('fm-hidden');
-        loadFormsList();
+    // AI Modal Studio (Dashboard buat baru ATAU Editor sempurnakan)
+    const openAiModal = () => {
+        document.getElementById('aiGeneratorModal')?.classList.add('open');
+        setTimeout(() => document.getElementById('aiPromptInput')?.focus(), 80);
+    };
+    on('btnOpenAiBuilder', 'click', openAiModal);
+    on('btnOpenAiBuilderTop', 'click', openAiModal);
+    on('btnEmptyAi', 'click', openAiModal);
+    on('btnOpenAiRefine', 'click', openAiModal);
+    on('btnCloseAiModal', 'click', () => document.getElementById('aiGeneratorModal')?.classList.remove('open'));
+
+    document.querySelectorAll('[data-ai-preset]').forEach(chip => {
+        chip.addEventListener('click', () => {
+            const box = document.getElementById('aiPromptInput');
+            if (box) {
+                box.value = chip.dataset.aiPreset || '';
+                box.focus();
+            }
+        });
+    });
+
+    on('aiHeaderImgInput', 'change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        currentAiHeaderImageB64 = await compressImageToBase64(file, 960, 220000);
+        const lbl = document.getElementById('aiBannerLabel');
+        if (lbl) lbl.textContent = 'Banner Siap Dipakai ✓';
+    });
+
+    on('btnRunAiGenerate', 'click', async () => {
+        const promptInput = document.getElementById('aiPromptInput');
+        const prompt = (promptInput?.value || '').trim();
+        if (prompt.length < 5) {
+            Swal.fire('Instruksi Terlalu Singkat', 'Jelaskan rincian formulir yang Anda inginkan minimal 5 karakter.', 'warning');
+            return;
+        }
+        const btn = document.getElementById('btnRunAiGenerate');
+        const oldHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> AI Sedang Merancang Formulir...';
+        }
+        try {
+            const styleTone = document.getElementById('aiStyleTone')?.value || 'profesional elegan khas pendidikan';
+            const desiredSlug = document.getElementById('aiDesiredSlug')?.value || '';
+            const payload = {
+                prompt,
+                styleTone,
+                desiredSlug,
+                headerImage: currentAiHeaderImageB64 || undefined
+            };
+            if (PAGE_MODE === 'editor' && activeForm) {
+                collectSettingsIntoActiveForm();
+                payload.currentForm = activeForm;
+            }
+            const res = await callCentralApi('form-admin-ai-generate', payload);
+            if (!res?.form) throw new Error('Respon AI tidak mengandung struktur formulir.');
+
+            if (PAGE_MODE === 'dashboard') {
+                document.getElementById('aiGeneratorModal')?.classList.remove('open');
+                navigateToNewFormPage(res.form, res.aiSummary || []);
+                return;
+            }
+
+            // Refine in-place on Editor page
+            const keptPrev = activeForm?.previousSlug || '';
+            const keptCreated = activeForm?.createdAtMs || 0;
+            const keptRespCount = activeForm?.responseCount || 0;
+            activeForm = {
+                ...res.form,
+                previousSlug: keptPrev,
+                createdAtMs: keptCreated,
+                responseCount: keptRespCount
+            };
+            const firstItem = activeForm.sections?.[0]?.items?.[0];
+            focusedItemId = firstItem ? firstItem.id : null;
+            applyThemeCss(activeForm.themeColor);
+            renderStudioContextShell(PAGE_MODE, activeForm);
+            syncHeaderAndSettingsInputs();
+            renderSectionsBuilder();
+            saveFormDraftLocal(activeForm, getStudioKeyId(), !isNewDraftUrl);
+            if (Array.isArray(res.aiSummary) && res.aiSummary.length) {
+                saveAiSummaryLocal(getStudioKeyId(), res.aiSummary);
+                renderAiSummaryBanner(res.aiSummary);
+            }
+            document.getElementById('aiGeneratorModal')?.classList.remove('open');
+            Swal.fire({
+                icon: 'success',
+                title: 'Formulir Diperbarui AI!',
+                text: 'Silakan tinjau hasilnya lalu klik Simpan & Publikasikan bila sudah cocok.',
+                timer: 2200,
+                showConfirmButton: false
+            });
+        } catch (err) {
+            Swal.fire('AI Gagal Merancang', err.message || 'Terjadi kesalahan sistem AI.', 'error');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = oldHtml;
+            }
+        }
+    });
+
+    on('btnDiscardLocalDraft', 'click', async () => {
+        const key = getStudioKeyId();
+        clearFormDraftLocal(key, true);
+        if (isNewDraftUrl) {
+            window.location.href = '/admin/formulir.html';
+            return;
+        }
+        window.location.reload();
+    });
+
+    on('btnBackToList', 'click', () => {
+        window.location.href = '/admin/formulir.html';
     });
 
     document.querySelectorAll('.fm-editor-subtabs .fm-subtab-btn[data-subtab]').forEach(b => {
@@ -2054,312 +2610,369 @@ function bindEvents() {
         b.addEventListener('click', () => {
             activeRespSubView = b.dataset.respview;
             document.querySelectorAll('[data-respview]').forEach(x => x.classList.toggle('active', x === b));
-            document.getElementById('respViewSummary').classList.toggle('fm-hidden', activeRespSubView !== 'summary');
-            document.getElementById('respViewQuestion').classList.toggle('fm-hidden', activeRespSubView !== 'by_question');
-            document.getElementById('respViewIndividual').classList.toggle('fm-hidden', activeRespSubView !== 'individual');
+            document.getElementById('respViewSummary')?.classList.toggle('fm-hidden', activeRespSubView !== 'summary');
+            document.getElementById('respViewQuestion')?.classList.toggle('fm-hidden', activeRespSubView !== 'by_question');
+            document.getElementById('respViewIndividual')?.classList.toggle('fm-hidden', activeRespSubView !== 'individual');
         });
     });
 
-    // Floating dock
+    // Floating dock (Editor)
     document.querySelectorAll('.fm-dock-btn[data-add]').forEach(b => {
         b.addEventListener('click', () => addItemToFocusedSection(b.dataset.add));
     });
 
-    // Header Title / Desc / Theme / Banner
-    document.getElementById('inputFormTitle').addEventListener('input', (e) => {
+    // Header Title / Desc / Theme / Banner (Editor)
+    on('inputFormTitle', 'input', (e) => {
+        if (!activeForm) return;
         activeForm.title = e.target.value;
-        document.getElementById('editorTopTitle').textContent = e.target.value || 'Formulir Baru';
+        const topEl = document.getElementById('editorTopTitle');
+        if (topEl) topEl.textContent = e.target.value || 'Formulir Baru';
+        markDraftDirty();
     });
-    document.getElementById('inputFormDesc').addEventListener('input', (e) => { activeForm.description = e.target.value; });
+    on('inputFormDesc', 'input', (e) => {
+        if (!activeForm) return;
+        activeForm.description = e.target.value;
+        markDraftDirty();
+    });
 
     document.querySelectorAll('.fm-theme-swatch').forEach(sw => {
         sw.addEventListener('click', () => {
+            if (!activeForm) return;
             activeForm.themeColor = sw.dataset.color;
-            document.getElementById('inputCustomThemeColor').value = sw.dataset.color;
+            const cEl = document.getElementById('inputCustomThemeColor');
+            if (cEl) cEl.value = sw.dataset.color;
             applyThemeCss(sw.dataset.color);
+            markDraftDirty();
         });
     });
-    document.getElementById('inputCustomThemeColor').addEventListener('input', (e) => {
+    on('inputCustomThemeColor', 'input', (e) => {
+        if (!activeForm) return;
         activeForm.themeColor = e.target.value;
         applyThemeCss(e.target.value);
+        markDraftDirty();
     });
-    document.getElementById('inputHeaderBannerFile').addEventListener('change', async (e) => {
+    on('inputHeaderBannerFile', 'change', async (e) => {
         const file = e.target.files?.[0];
-        if (!file) return;
+        if (!file || !activeForm) return;
         activeForm.headerImage = await compressImageToBase64(file, 960, 240000);
         syncHeaderAndSettingsInputs();
+        markDraftDirty();
         e.target.value = '';
     });
-    document.getElementById('btnRemoveHeaderBanner').addEventListener('click', () => {
+    on('btnRemoveHeaderBanner', 'click', () => {
+        if (!activeForm) return;
         activeForm.headerImage = '';
         syncHeaderAndSettingsInputs();
+        markDraftDirty();
     });
 
-    // Section & Item Builder Delegation
+    // Section & Item Builder Delegation (Editor)
     const builderRoot = document.getElementById('sectionsBuilderRoot');
-    builderRoot.addEventListener('click', (e) => {
-        const card = e.target.closest('[data-item-card]');
-        if (card && focusedItemId !== card.dataset.itemCard) {
-            focusedItemId = card.dataset.itemCard;
-            builderRoot.querySelectorAll('[data-item-card]').forEach(el => el.classList.toggle('is-focused', el.dataset.itemCard === focusedItemId));
-        }
+    if (builderRoot) {
+        builderRoot.addEventListener('click', (e) => {
+            if (!activeForm) return;
+            const card = e.target.closest('[data-item-card]');
+            if (card && focusedItemId !== card.dataset.itemCard) {
+                focusedItemId = card.dataset.itemCard;
+                builderRoot.querySelectorAll('[data-item-card]').forEach(el => el.classList.toggle('is-focused', el.dataset.itemCard === focusedItemId));
+            }
 
-        const addQBtn = e.target.closest('[data-sec-addq]');
-        if (addQBtn) {
-            const sec = activeForm.sections.find(s => s.id === addQBtn.dataset.secAddq);
-            if (sec) {
-                const nq = { id: uid('q'), type: 'multiple_choice', title: 'Pertanyaan Baru', description: '', required: false, options: [{ id: uid('opt'), text: 'Opsi 1' }], points: 0, correctAnswers: [] };
-                sec.items.push(nq);
-                focusedItemId = nq.id;
-                renderSectionsBuilder();
-            }
-            return;
-        }
-        const delSecBtn = e.target.closest('[data-sec-del]');
-        if (delSecBtn) {
-            activeForm.sections = activeForm.sections.filter(s => s.id !== delSecBtn.dataset.secDel);
-            renderSectionsBuilder();
-            return;
-        }
-        const optAdd = e.target.closest('[data-opt-add]');
-        if (optAdd) {
-            const sec = activeForm.sections.find(s => s.id === optAdd.dataset.secId);
-            const item = sec?.items.find(i => i.id === optAdd.dataset.optAdd);
-            if (item) {
-                item.options = item.options || [];
-                item.options.push({ id: uid('opt'), text: `Opsi ${item.options.length + 1}` });
-                renderSectionsBuilder();
-            }
-            return;
-        }
-        const optDel = e.target.closest('[data-opt-del]');
-        if (optDel) {
-            const sec = activeForm.sections.find(s => s.id === optDel.dataset.secId);
-            const item = sec?.items.find(i => i.id === optDel.dataset.itemId);
-            if (item && Array.isArray(item.options)) {
-                item.options = item.options.filter(o => o.id !== optDel.dataset.optDel);
-                renderSectionsBuilder();
-            }
-            return;
-        }
-        const toggleOther = e.target.closest('[data-item-toggle-other]');
-        if (toggleOther) {
-            const sec = activeForm.sections.find(s => s.id === toggleOther.dataset.secId);
-            const item = sec?.items.find(i => i.id === toggleOther.dataset.itemToggleOther);
-            if (item) {
-                item.allowOther = !item.allowOther;
-                renderSectionsBuilder();
-            }
-            return;
-        }
-        const clearImg = e.target.closest('[data-item-clearimg]');
-        if (clearImg) {
-            const sec = activeForm.sections.find(s => s.id === clearImg.dataset.secId);
-            const item = sec?.items.find(i => i.id === clearImg.dataset.itemClearimg);
-            if (item) { item.imageBase64 = ''; renderSectionsBuilder(); }
-            return;
-        }
-        const upBtn = e.target.closest('[data-item-up]');
-        if (upBtn) {
-            const sec = activeForm.sections.find(s => s.id === upBtn.dataset.secId);
-            const idx = sec?.items.findIndex(i => i.id === upBtn.dataset.itemUp);
-            if (sec && idx > 0) {
-                [sec.items[idx - 1], sec.items[idx]] = [sec.items[idx], sec.items[idx - 1]];
-                renderSectionsBuilder();
-            }
-            return;
-        }
-        const downBtn = e.target.closest('[data-item-down]');
-        if (downBtn) {
-            const sec = activeForm.sections.find(s => s.id === downBtn.dataset.secId);
-            const idx = sec?.items.findIndex(i => i.id === downBtn.dataset.itemDown);
-            if (sec && idx >= 0 && idx < sec.items.length - 1) {
-                [sec.items[idx + 1], sec.items[idx]] = [sec.items[idx], sec.items[idx + 1]];
-                renderSectionsBuilder();
-            }
-            return;
-        }
-        const dupBtn = e.target.closest('[data-item-dup]');
-        if (dupBtn) {
-            const sec = activeForm.sections.find(s => s.id === dupBtn.dataset.secId);
-            const idx = sec?.items.findIndex(i => i.id === dupBtn.dataset.itemDup);
-            if (sec && idx >= 0) {
-                const clone = JSON.parse(JSON.stringify(sec.items[idx]));
-                clone.id = uid('q');
-                sec.items.splice(idx + 1, 0, clone);
-                focusedItemId = clone.id;
-                renderSectionsBuilder();
-            }
-            return;
-        }
-        const delBtn = e.target.closest('[data-item-del]');
-        if (delBtn) {
-            const sec = activeForm.sections.find(s => s.id === delBtn.dataset.secId);
-            if (sec) {
-                sec.items = sec.items.filter(i => i.id !== delBtn.dataset.itemDel);
-                renderSectionsBuilder();
-            }
-        }
-    });
-
-    builderRoot.addEventListener('input', (e) => {
-        const t = e.target;
-        if (t.dataset.secField && t.dataset.secId && !t.dataset.itemId) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            if (sec) sec[t.dataset.secField] = t.value;
-        } else if (t.dataset.itemField && t.dataset.secId && t.dataset.itemId) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            if (item) item[t.dataset.itemField] = t.dataset.itemField === 'points' ? (Number(t.value) || 0) : t.value;
-        } else if (t.dataset.optText) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            const opt = item?.options?.find(o => o.id === t.dataset.optText);
-            if (opt) opt.text = t.value;
-        } else if (t.dataset.optPrice) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            const opt = item?.options?.find(o => o.id === t.dataset.optPrice);
-            if (opt) {
-                opt.price = Math.max(0, Math.round(Number(t.value) || 0));
-                refreshPaymentPanelsAndPreviews();
-            }
-        } else if (t.dataset.gridList) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            if (item) item[t.dataset.gridList] = t.value.split('\n').map(x => x.trim()).filter(Boolean);
-        } else if (t.dataset.quizTextKey) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.quizTextKey);
-            if (item) item.correctAnswers = t.value.trim() ? [t.value.trim()] : [];
-        }
-    });
-
-    builderRoot.addEventListener('change', async (e) => {
-        const t = e.target;
-        if (t.dataset.itemType) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemType);
-            if (item) {
-                item.type = t.value;
-                if (['multiple_choice', 'checkboxes', 'dropdown'].includes(t.value) && (!item.options || !item.options.length)) {
-                    item.options = [{ id: uid('opt'), text: 'Opsi 1' }, { id: uid('opt'), text: 'Opsi 2' }];
-                }
-                if (['multiple_choice_grid', 'checkbox_grid'].includes(t.value)) {
-                    item.gridRows = item.gridRows || ['Baris 1', 'Baris 2'];
-                    item.gridCols = item.gridCols || ['Kolom 1', 'Kolom 2', 'Kolom 3'];
-                }
-                renderSectionsBuilder();
-            }
-        } else if (t.dataset.itemCheck) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            if (item) {
-                item[t.dataset.itemCheck] = t.checked;
-                if (t.dataset.itemCheck === 'enablePricing' || t.dataset.itemCheck === 'enableQty') {
+            const addQBtn = e.target.closest('[data-sec-addq]');
+            if (addQBtn) {
+                const sec = activeForm.sections.find(s => s.id === addQBtn.dataset.secAddq);
+                if (sec) {
+                    const nq = { id: uid('q'), type: 'multiple_choice', title: 'Pertanyaan Baru', description: '', required: false, options: [{ id: uid('opt'), text: 'Opsi 1' }], points: 0, correctAnswers: [] };
+                    sec.items.push(nq);
+                    focusedItemId = nq.id;
                     renderSectionsBuilder();
+                    markDraftDirty();
+                }
+                return;
+            }
+            const delSecBtn = e.target.closest('[data-sec-del]');
+            if (delSecBtn) {
+                activeForm.sections = activeForm.sections.filter(s => s.id !== delSecBtn.dataset.secDel);
+                renderSectionsBuilder();
+                markDraftDirty();
+                return;
+            }
+            const optAdd = e.target.closest('[data-opt-add]');
+            if (optAdd) {
+                const sec = activeForm.sections.find(s => s.id === optAdd.dataset.secId);
+                const item = sec?.items.find(i => i.id === optAdd.dataset.optAdd);
+                if (item) {
+                    item.options = item.options || [];
+                    item.options.push({ id: uid('opt'), text: `Opsi ${item.options.length + 1}` });
+                    renderSectionsBuilder();
+                    markDraftDirty();
+                }
+                return;
+            }
+            const optDel = e.target.closest('[data-opt-del]');
+            if (optDel) {
+                const sec = activeForm.sections.find(s => s.id === optDel.dataset.secId);
+                const item = sec?.items.find(i => i.id === optDel.dataset.itemId);
+                if (item && Array.isArray(item.options)) {
+                    item.options = item.options.filter(o => o.id !== optDel.dataset.optDel);
+                    renderSectionsBuilder();
+                    markDraftDirty();
+                }
+                return;
+            }
+            const toggleOther = e.target.closest('[data-item-toggle-other]');
+            if (toggleOther) {
+                const sec = activeForm.sections.find(s => s.id === toggleOther.dataset.secId);
+                const item = sec?.items.find(i => i.id === toggleOther.dataset.itemToggleOther);
+                if (item) {
+                    item.allowOther = !item.allowOther;
+                    renderSectionsBuilder();
+                    markDraftDirty();
+                }
+                return;
+            }
+            const clearImg = e.target.closest('[data-item-clearimg]');
+            if (clearImg) {
+                const sec = activeForm.sections.find(s => s.id === clearImg.dataset.secId);
+                const item = sec?.items.find(i => i.id === clearImg.dataset.itemClearimg);
+                if (item) { item.imageBase64 = ''; renderSectionsBuilder(); markDraftDirty(); }
+                return;
+            }
+            const upBtn = e.target.closest('[data-item-up]');
+            if (upBtn) {
+                const sec = activeForm.sections.find(s => s.id === upBtn.dataset.secId);
+                const idx = sec?.items.findIndex(i => i.id === upBtn.dataset.itemUp);
+                if (sec && idx > 0) {
+                    [sec.items[idx - 1], sec.items[idx]] = [sec.items[idx], sec.items[idx - 1]];
+                    renderSectionsBuilder();
+                    markDraftDirty();
+                }
+                return;
+            }
+            const downBtn = e.target.closest('[data-item-down]');
+            if (downBtn) {
+                const sec = activeForm.sections.find(s => s.id === downBtn.dataset.secId);
+                const idx = sec?.items.findIndex(i => i.id === downBtn.dataset.itemDown);
+                if (sec && idx >= 0 && idx < sec.items.length - 1) {
+                    [sec.items[idx + 1], sec.items[idx]] = [sec.items[idx], sec.items[idx + 1]];
+                    renderSectionsBuilder();
+                    markDraftDirty();
+                }
+                return;
+            }
+            const dupBtn = e.target.closest('[data-item-dup]');
+            if (dupBtn) {
+                const sec = activeForm.sections.find(s => s.id === dupBtn.dataset.secId);
+                const idx = sec?.items.findIndex(i => i.id === dupBtn.dataset.itemDup);
+                if (sec && idx >= 0) {
+                    const clone = JSON.parse(JSON.stringify(sec.items[idx]));
+                    clone.id = uid('q');
+                    sec.items.splice(idx + 1, 0, clone);
+                    focusedItemId = clone.id;
+                    renderSectionsBuilder();
+                    markDraftDirty();
+                }
+                return;
+            }
+            const delBtn = e.target.closest('[data-item-del]');
+            if (delBtn) {
+                const sec = activeForm.sections.find(s => s.id === delBtn.dataset.secId);
+                if (sec) {
+                    sec.items = sec.items.filter(i => i.id !== delBtn.dataset.itemDel);
+                    renderSectionsBuilder();
+                    markDraftDirty();
+                }
+            }
+        });
+
+        builderRoot.addEventListener('input', (e) => {
+            if (!activeForm) return;
+            const t = e.target;
+            if (t.dataset.secField && t.dataset.secId && !t.dataset.itemId) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                if (sec) sec[t.dataset.secField] = t.value;
+            } else if (t.dataset.itemField && t.dataset.secId && t.dataset.itemId) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                if (item) item[t.dataset.itemField] = t.dataset.itemField === 'points' ? (Number(t.value) || 0) : t.value;
+            } else if (t.dataset.optText) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                const opt = item?.options?.find(o => o.id === t.dataset.optText);
+                if (opt) opt.text = t.value;
+            } else if (t.dataset.optPrice) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                const opt = item?.options?.find(o => o.id === t.dataset.optPrice);
+                if (opt) {
+                    opt.price = Math.max(0, Math.round(Number(t.value) || 0));
                     refreshPaymentPanelsAndPreviews();
                 }
+            } else if (t.dataset.gridList) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                if (item) item[t.dataset.gridList] = t.value.split('\n').map(x => x.trim()).filter(Boolean);
+            } else if (t.dataset.quizTextKey) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.quizTextKey);
+                if (item) item.correctAnswers = t.value.trim() ? [t.value.trim()] : [];
             }
-        } else if (t.dataset.optGoto) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            const opt = item?.options?.find(o => o.id === t.dataset.optGoto);
-            if (opt) opt.goTo = t.value;
-        } else if (t.dataset.quizAns !== undefined) {
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            if (item) {
-                const ansSet = new Set(Array.isArray(item.correctAnswers) ? item.correctAnswers : []);
-                if (t.checked) ansSet.add(t.dataset.quizAns);
-                else ansSet.delete(t.dataset.quizAns);
-                item.correctAnswers = Array.from(ansSet);
+            markDraftDirty();
+        });
+
+        builderRoot.addEventListener('change', async (e) => {
+            if (!activeForm) return;
+            const t = e.target;
+            if (t.dataset.itemType) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemType);
+                if (item) {
+                    item.type = t.value;
+                    if (['multiple_choice', 'checkboxes', 'dropdown'].includes(t.value) && (!item.options || !item.options.length)) {
+                        item.options = [{ id: uid('opt'), text: 'Opsi 1' }, { id: uid('opt'), text: 'Opsi 2' }];
+                    }
+                    if (['multiple_choice_grid', 'checkbox_grid'].includes(t.value)) {
+                        item.gridRows = item.gridRows || ['Baris 1', 'Baris 2'];
+                        item.gridCols = item.gridCols || ['Kolom 1', 'Kolom 2', 'Kolom 3'];
+                    }
+                    renderSectionsBuilder();
+                }
+            } else if (t.dataset.itemCheck) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                if (item) {
+                    item[t.dataset.itemCheck] = t.checked;
+                    if (t.dataset.itemCheck === 'enablePricing' || t.dataset.itemCheck === 'enableQty') {
+                        renderSectionsBuilder();
+                        refreshPaymentPanelsAndPreviews();
+                    }
+                }
+            } else if (t.dataset.optGoto) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                const opt = item?.options?.find(o => o.id === t.dataset.optGoto);
+                if (opt) opt.goTo = t.value;
+            } else if (t.dataset.quizAns !== undefined) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                if (item) {
+                    const ansSet = new Set(Array.isArray(item.correctAnswers) ? item.correctAnswers : []);
+                    if (t.checked) ansSet.add(t.dataset.quizAns);
+                    else ansSet.delete(t.dataset.quizAns);
+                    item.correctAnswers = Array.from(ansSet);
+                }
+            } else if (t.dataset.itemImgfile) {
+                const file = t.files?.[0];
+                if (!file) return;
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemImgfile);
+                if (item) {
+                    item.imageBase64 = await compressImageToBase64(file, 840, 180000);
+                    renderSectionsBuilder();
+                }
             }
-        } else if (t.dataset.itemImgfile) {
-            const file = t.files?.[0];
-            if (!file) return;
-            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
-            const item = sec?.items.find(i => i.id === t.dataset.itemImgfile);
-            if (item) {
-                item.imageBase64 = await compressImageToBase64(file, 840, 180000);
-                renderSectionsBuilder();
-            }
-        }
-    });
+            markDraftDirty();
+        });
+    }
 
     // Settings dynamic controls
     document.querySelectorAll('input[name="cfgVisibility"]').forEach(r => {
         r.addEventListener('change', () => {
+            if (!activeForm) return;
             activeForm.visibility = r.value;
-            document.getElementById('notifyOnSaveRow').classList.toggle('fm-hidden', r.value !== 'public');
+            document.getElementById('notifyOnSaveRow')?.classList.toggle('fm-hidden', r.value !== 'public');
+            collectSettingsIntoActiveForm();
+            markDraftDirty();
         });
     });
+
+    const settingsRoot = document.getElementById('subtabSettings');
+    if (settingsRoot) {
+        const persistSettings = () => {
+            collectSettingsIntoActiveForm();
+            markDraftDirty();
+        };
+        settingsRoot.addEventListener('input', persistSettings);
+        settingsRoot.addEventListener('change', persistSettings);
+    }
+
     ['cfgSlug', 'cfgSubdomainHost', 'cfgOgTitle', 'cfgOgDesc', 'cfgPayMode', 'cfgPayBaseAmount', 'cfgPayFeeMode', 'cfgPayFeeValue'].forEach(id => {
-        document.getElementById(id).addEventListener('input', refreshPaymentPanelsAndPreviews);
-        document.getElementById(id).addEventListener('change', refreshPaymentPanelsAndPreviews);
+        on(id, 'input', refreshPaymentPanelsAndPreviews);
+        on(id, 'change', refreshPaymentPanelsAndPreviews);
     });
-    document.getElementById('cfgSubdomainHost')?.addEventListener('input', () => {
+    on('cfgSubdomainHost', 'input', () => {
         clearTimeout(subdomainTypingTimer);
         subdomainTypingTimer = setTimeout(() => {
-            validateSubdomainHost(document.getElementById('cfgSubdomainHost').value, false);
+            validateSubdomainHost(document.getElementById('cfgSubdomainHost')?.value, false);
         }, 600);
     });
-    document.getElementById('cfgSubdomainHost')?.addEventListener('change', () => {
-        validateSubdomainHost(document.getElementById('cfgSubdomainHost').value, false);
+    on('cfgSubdomainHost', 'change', () => {
+        validateSubdomainHost(document.getElementById('cfgSubdomainHost')?.value, false);
     });
-    document.getElementById('btnValidateSubdomain')?.addEventListener('click', () => {
-        validateSubdomainHost(document.getElementById('cfgSubdomainHost').value, true);
+    on('btnValidateSubdomain', 'click', () => {
+        validateSubdomainHost(document.getElementById('cfgSubdomainHost')?.value, true);
     });
-    document.getElementById('cfgIsQuiz').addEventListener('change', (e) => {
+    on('cfgIsQuiz', 'change', (e) => {
+        if (!activeForm) return;
         activeForm.isQuiz = e.target.checked;
         renderSectionsBuilder();
+        markDraftDirty();
     });
 
-    document.getElementById('btnGen7Code').addEventListener('click', () => {
+    on('btnGen7Code', 'click', () => {
+        if (!activeForm) return;
         const c = gen7Code();
-        document.getElementById('cfgSlug').value = c;
+        const slugEl = document.getElementById('cfgSlug');
+        if (slugEl) slugEl.value = c;
         activeForm.displaySlug = c;
         refreshPaymentPanelsAndPreviews();
+        collectSettingsIntoActiveForm();
+        markDraftDirty();
     });
 
-    document.getElementById('cfgOgImageFile').addEventListener('change', async (e) => {
+    on('cfgOgImageFile', 'change', async (e) => {
         const file = e.target.files?.[0];
-        if (!file) return;
+        if (!file || !activeForm) return;
         activeForm.ogImage = await compressImageToBase64(file, 800, 150000);
         refreshPaymentPanelsAndPreviews();
         updateSizeEstimate();
+        markDraftDirty();
     });
-    document.getElementById('btnClearOgImage').addEventListener('click', () => {
+    on('btnClearOgImage', 'click', () => {
+        if (!activeForm) return;
         activeForm.ogImage = '';
         refreshPaymentPanelsAndPreviews();
         updateSizeEstimate();
+        markDraftDirty();
     });
-    document.getElementById('cfgPayQrImageFile').addEventListener('change', async (e) => {
+    on('cfgPayQrImageFile', 'change', async (e) => {
         const file = e.target.files?.[0];
-        if (!file) return;
+        if (!file || !activeForm) return;
         activeForm.payment = activeForm.payment || {};
         activeForm.payment.qrImage = await compressImageToBase64(file, 720, 160000);
         syncHeaderAndSettingsInputs();
+        markDraftDirty();
     });
-    document.getElementById('cfgUseGlobalQris')?.addEventListener('change', refreshAdminGlobalQrisPreview);
-    document.getElementById('cfgPayMode')?.addEventListener('change', refreshAdminGlobalQrisPreview);
-    document.getElementById('btnClearPayQrImage').addEventListener('click', () => {
+    on('cfgUseGlobalQris', 'change', refreshAdminGlobalQrisPreview);
+    on('cfgPayMode', 'change', refreshAdminGlobalQrisPreview);
+    on('btnClearPayQrImage', 'click', () => {
+        if (!activeForm) return;
         if (activeForm.payment) activeForm.payment.qrImage = '';
         syncHeaderAndSettingsInputs();
+        markDraftDirty();
     });
 
-    document.getElementById('btnSaveDraftOrPublish').addEventListener('click', saveActiveForm);
-    document.getElementById('btnOpenShareModal').addEventListener('click', () => {
+    on('btnSaveDraftOrPublish', 'click', saveActiveForm);
+    on('btnOpenShareModal', 'click', () => {
         collectSettingsIntoActiveForm();
-        if (!activeForm.slug) {
+        if (!activeForm?.createdAtMs && !activeForm?.previousSlug) {
             Swal.fire('Simpan Dulu', 'Klik "Simpan & Publikasikan" terlebih dahulu agar link & kode QR aktif.', 'info');
             return;
         }
         openShareModal(activeForm);
     });
-    document.getElementById('btnPreviewForm').addEventListener('click', () => {
+    on('btnPreviewForm', 'click', () => {
         collectSettingsIntoActiveForm();
-        if (!activeForm.slug) {
+        if (!activeForm?.createdAtMs && !activeForm?.previousSlug) {
             Swal.fire('Simpan Dulu', 'Simpan formulir sekali terlebih dahulu sebelum membuka tautan pratinjau.', 'info');
             return;
         }
@@ -2370,16 +2983,16 @@ function bindEvents() {
         try { await navigator.clipboard.writeText(text); } catch (_) {}
         Swal.fire({ icon: 'success', title: 'Tautan Disalin!', text, timer: 1400, showConfirmButton: false });
     };
-    document.getElementById('btnCopyDirectUrl').addEventListener('click', () => copyTxt(document.getElementById('previewDirectUrl').textContent));
-    document.getElementById('btnCopySubdomainUrl').addEventListener('click', async () => {
-        const subUrl = document.getElementById('previewSubdomainUrl').textContent;
+    on('btnCopyDirectUrl', 'click', () => copyTxt(document.getElementById('previewDirectUrl')?.textContent || ''));
+    on('btnCopySubdomainUrl', 'click', async () => {
+        const subUrl = document.getElementById('previewSubdomainUrl')?.textContent || '';
         const subHost = normalizeSubdomainHostInput(document.getElementById('cfgSubdomainHost')?.value);
         const health = subdomainHealthCache.get(subHost) || await validateSubdomainHost(subHost, false);
         try { await navigator.clipboard.writeText(subUrl); } catch (_) {}
         if (health?.httpOk) {
             Swal.fire({ icon: 'success', title: 'Tautan Subdomain Disalin!', text: subUrl, timer: 1600, showConfirmButton: false });
         } else {
-            const directUrl = document.getElementById('previewDirectUrl').textContent;
+            const directUrl = document.getElementById('previewDirectUrl')?.textContent || '';
             Swal.fire({
                 icon: 'warning',
                 title: 'Disalin, Tapi Subdomain Belum Aktif',
@@ -2399,26 +3012,28 @@ function bindEvents() {
             });
         }
     });
-    document.getElementById('btnCopyShareUrl').addEventListener('click', () => copyTxt(document.getElementById('shareUrlDisplay').value));
+    on('btnCopyShareUrl', 'click', () => copyTxt(document.getElementById('shareUrlDisplay')?.value || ''));
 
-    document.getElementById('btnCloseShareModal').addEventListener('click', () => document.getElementById('shareModal').classList.remove('open'));
-    document.getElementById('btnDownloadQrHd').addEventListener('click', () => {
+    on('btnCloseShareModal', 'click', () => document.getElementById('shareModal')?.classList.remove('open'));
+    on('btnDownloadQrHd', 'click', () => {
         const canvas = document.getElementById('shareHdCanvasPreview');
+        if (!canvas) return;
         const link = document.createElement('a');
         link.download = `qr-formulir-${shareModalTargetForm?.slug || 'cendekia'}-hd.png`;
         link.href = canvas.toDataURL('image/png', 1.0);
         link.click();
     });
-    document.getElementById('btnShareWa').addEventListener('click', () => {
-        const url = document.getElementById('shareUrlDisplay').value;
+    on('btnShareWa', 'click', () => {
+        const url = document.getElementById('shareUrlDisplay')?.value || '';
         const msg = `Halo! Silakan isi formulir "${shareModalTargetForm?.title || 'Cendekia Aksara'}" melalui tautan berikut:\n${url}`;
         window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
     });
 
-    document.getElementById('btnReloadResponses').addEventListener('click', loadAndRenderResponses);
-    document.getElementById('btnExportExcel').addEventListener('click', exportResponsesExcel);
-    document.getElementById('btnExportTxt').addEventListener('click', exportResponsesTxt);
-    document.getElementById('btnExportPdf').addEventListener('click', exportResponsesPdf);
+    // Responses & export (Jawaban page)
+    on('btnReloadResponses', 'click', loadAndRenderResponses);
+    on('btnExportExcel', 'click', exportResponsesExcel);
+    on('btnExportTxt', 'click', exportResponsesTxt);
+    on('btnExportPdf', 'click', exportResponsesPdf);
 }
 
 onAuthStateChanged(auth, async (user) => {
@@ -2436,9 +3051,15 @@ onAuthStateChanged(auth, async (user) => {
             return;
         }
         currentAdmin = { uid: user.uid, ...uData };
-        document.getElementById('adminIdentitySub').textContent = `Masuk sebagai ${uData.name || 'Admin'} (${role.toUpperCase()})`;
+        const idSub = document.getElementById('adminIdentitySub');
+        if (idSub) idSub.textContent = `Masuk sebagai ${uData.name || 'Admin'} (${role.toUpperCase()})`;
         bindEvents();
-        await loadFormsList();
+
+        if (PAGE_MODE === 'dashboard') {
+            await loadFormsList();
+        } else {
+            await bootSubPage(PAGE_MODE);
+        }
     } catch (e) {
         Swal.fire('Gagal Memuat Sesi', e.message, 'error');
     }

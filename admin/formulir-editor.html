@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Editor Pertanyaan Formulir - Formulir Cendekia Studio</title>
+
+    <link rel="icon" type="image/png" sizes="512x512" href="https://i.imgur.com/5Srjyo4.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
+    <link rel="stylesheet" href="/css/formulir.css">
+
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+<body class="fm-body" data-fm-page="editor">
+
+    <header class="fm-topbar">
+        <div class="fm-topbar-inner">
+            <a href="/admin/formulir.html" class="fm-brand">
+                <img src="https://i.imgur.com/5Srjyo4.png" alt="Logo Cendekia">
+                <div>
+                    <div class="fm-brand-title">Editor Pertanyaan Formulir</div>
+                    <div class="fm-brand-sub" id="adminIdentitySub">Memuat sesi admin...</div>
+                </div>
+            </a>
+
+            <div class="fm-topbar-actions">
+                <a href="/admin/formulir.html" class="fm-btn fm-btn-outline fm-btn-sm">
+                    <i class="fa-solid fa-arrow-left"></i> Daftar Formulir
+                </a>
+                <button type="button" id="btnOpenAiRefine" class="fm-btn fm-btn-gold fm-btn-sm">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i> Ubah Pakai AI
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main class="fm-container">
+        <div id="studioContextShell"></div>
+
+        <div id="aiSummaryBanner" class="fm-ai-banner fm-hidden"></div>
+        <div id="unsavedDraftNotice" class="fm-unsaved-ribbon fm-hidden">
+            <span><i class="fa-solid fa-pen-to-square"></i> Perubahan draf lokal aktif. Klik <b>Simpan &amp; Publikasikan</b> untuk menyimpan permanen ke server.</span>
+            <button type="button" id="btnDiscardLocalDraft" class="fm-btn fm-btn-outline fm-btn-sm">Muat Versi Server</button>
+        </div>
+
+        <div id="pageLoadingBox" class="fm-paper-card" style="text-align:center; padding:42px 20px;">
+            <i class="fa-solid fa-circle-notch fa-spin" style="font-size:1.8rem; color:#003366;"></i>
+            <div style="margin-top:8px; font-weight:700;">Menyiapkan halaman editor formulir...</div>
+        </div>
+
+        <div id="subtabQuestions" class="fm-hidden">
+            <div class="fm-builder-layout">
+                <div class="fm-paper-stack" id="builderPaperStack">
+                    <div class="fm-paper-card is-header" id="formHeaderCard">
+                        <div class="fm-header-banner-box fm-hidden" id="headerBannerPreviewWrap">
+                            <img id="headerBannerImg" src="" alt="Header Banner">
+                            <button type="button" id="btnRemoveHeaderBanner" class="fm-btn fm-btn-danger fm-btn-sm" style="position:absolute; top:10px; right:10px;">
+                                <i class="fa-solid fa-trash"></i> Hapus Banner
+                            </button>
+                        </div>
+                        <div style="padding-top:16px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+                                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    <span style="font-size:0.72rem; font-weight:700; color:#64748b;">Tema Warna:</span>
+                                    <button type="button" class="fm-theme-swatch" data-color="#003366" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#003366;cursor:pointer;"></button>
+                                    <button type="button" class="fm-theme-swatch" data-color="#0f766e" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#0f766e;cursor:pointer;"></button>
+                                    <button type="button" class="fm-theme-swatch" data-color="#6d28d9" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#6d28d9;cursor:pointer;"></button>
+                                    <button type="button" class="fm-theme-swatch" data-color="#be123c" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#be123c;cursor:pointer;"></button>
+                                    <button type="button" class="fm-theme-swatch" data-color="#b45309" style="width:22px;height:22px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px #cbd5e1;background:#b45309;cursor:pointer;"></button>
+                                    <input type="color" id="inputCustomThemeColor" value="#003366" title="Pilih warna tema kustom" style="width:26px;height:24px;border:none;background:transparent;cursor:pointer;padding:0;">
+                                </div>
+                                <label class="fm-btn fm-btn-outline fm-btn-sm" style="cursor:pointer;">
+                                    <i class="fa-regular fa-image"></i> Pilih Banner Header (Base64)
+                                    <input type="file" id="inputHeaderBannerFile" accept="image/*" hidden>
+                                </label>
+                            </div>
+
+                            <input type="text" id="inputFormTitle" class="fm-input fm-title-input" placeholder="Judul Formulir">
+                            <textarea id="inputFormDesc" class="fm-textarea" rows="2" placeholder="Deskripsi formulir (petunjuk pengisian, tujuan, informasi kontak...)" style="margin-top:10px; border:none; border-bottom:1px solid #e2e8f0; border-radius:0; background:transparent; padding-left:2px;"></textarea>
+                        </div>
+                    </div>
+
+                    <div id="sectionsBuilderRoot" style="display:flex; flex-direction:column; gap:14px;"></div>
+                </div>
+
+                <aside class="fm-floating-dock" title="Toolbar Tambah Elemen Formulir">
+                    <button type="button" class="fm-dock-btn" data-add="question" title="Tambah Pertanyaan">
+                        <i class="fa-solid fa-circle-plus"></i>
+                    </button>
+                    <button type="button" class="fm-dock-btn" data-add="title_desc" title="Tambah Judul &amp; Deskripsi">
+                        <i class="fa-solid fa-heading"></i>
+                    </button>
+                    <button type="button" class="fm-dock-btn" data-add="image_block" title="Tambah Gambar (Base64)">
+                        <i class="fa-regular fa-image"></i>
+                    </button>
+                    <button type="button" class="fm-dock-btn" data-add="video_block" title="Tambah Video YouTube">
+                        <i class="fa-brands fa-youtube"></i>
+                    </button>
+                    <button type="button" class="fm-dock-btn" data-add="section" title="Tambah Bagian (Section Baru)">
+                        <i class="fa-solid fa-layer-group"></i>
+                    </button>
+                </aside>
+            </div>
+        </div>
+    </main>
+
+    <!-- MODAL AI REFINE DI EDITOR -->
+    <div class="fm-modal-backdrop" id="aiGeneratorModal">
+        <div class="fm-modal-box" style="max-width:600px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+                <h3 style="margin:0; font-size:1.06rem; color:#003366;"><i class="fa-solid fa-wand-magic-sparkles" style="color:#7c3aed;"></i> Sempurnakan Formulir dengan AI</h3>
+                <button type="button" id="btnCloseAiModal" class="fm-btn fm-btn-ghost fm-btn-sm"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <p style="margin:0 0 10px; font-size:0.78rem; color:#475569;">
+                Beritahu AI bagian, pertanyaan, aturan pembayaran/buku, atau pengaturan baru yang ingin ditambahkan ke formulir ini.
+            </p>
+            <textarea id="aiPromptInput" class="fm-textarea" rows="4" placeholder="Contoh: Tambahkan pilihan paket buku Rp 35.000 & Rp 45.000 dengan Qty, aktifkan batas 1 kali pengisian dan kumpulkan email wajib..."></textarea>
+            <div style="margin-top:12px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btnRunAiGenerate" class="fm-btn fm-btn-primary">
+                    <i class="fa-solid fa-sparkles"></i> Terapkan Perubahan AI Sekarang
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL BAGIKAN LINK & UNDUH QR PNG HD -->
+    <div class="fm-modal-backdrop" id="shareModal">
+        <div class="fm-modal-box">
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:12px;">
+                <h3 style="margin:0; font-size:1.06rem; color:#003366;"><i class="fa-solid fa-share-nodes"></i> Bagikan &amp; Kode QR HD Formulir</h3>
+                <button type="button" id="btnCloseShareModal" class="fm-btn fm-btn-ghost fm-btn-sm"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <p id="shareModalTitle" style="margin:0 0 12px; font-weight:700; font-size:0.9rem; color:#0f172a;"></p>
+
+            <div style="margin-bottom:10px;">
+                <label class="fm-field-label">Pilih Target Link untuk QR &amp; Salin:</label>
+                <select id="shareUrlModeSelect" class="fm-select">
+                    <option value="direct">Link Aktif Langsung (/f/... — Langsung Jalan Sekarang)</option>
+                    <option value="subdomain">Link Subdomain Target (form.edu-cendekia.my.id/...)</option>
+                </select>
+                <div id="shareSubdomainStatusNotice" style="margin-top:6px; font-size:0.73rem; line-height:1.4;"></div>
+            </div>
+
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
+                <input type="text" id="shareUrlDisplay" class="fm-input" readonly style="flex:1 1 190px; min-width:0; font-family:monospace; font-size:0.78rem;">
+                <button type="button" id="btnCopyShareUrl" class="fm-btn fm-btn-primary fm-btn-sm"><i class="fa-regular fa-copy"></i> Salin</button>
+            </div>
+
+            <div style="background:#f8fafc; border:1.5px solid #e2e8f0; border-radius:16px; padding:16px; text-align:center;">
+                <canvas id="shareHdCanvasPreview" style="max-width:260px; width:100%; height:auto; border-radius:12px; box-shadow:0 8px 24px rgba(15,23,42,0.12); background:#fff;"></canvas>
+                <div id="shareQrTempDiv" style="display:none;"></div>
+                <div style="display:flex; gap:8px; justify-content:center; margin-top:14px; flex-wrap:wrap;">
+                    <button type="button" id="btnDownloadQrHd" class="fm-btn fm-btn-gold">
+                        <i class="fa-solid fa-download"></i> Unduh QR Code PNG HD (1200×1520)
+                    </button>
+                    <button type="button" id="btnShareWa" class="fm-btn fm-btn-success">
+                        <i class="fa-brands fa-whatsapp"></i> Bagikan ke WhatsApp
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module" src="/js/admin-formulir.js"></script>
+</body>
+</html>
