@@ -10,6 +10,7 @@ import { collection, doc, getDoc, getDocs, query, where } from 'https://www.gsta
 let formDoc = null;
 let lifecycleState = null;
 let answersState = {};
+let quantitiesState = {};
 let emailState = '';
 let currentSectionIdx = 0;
 let sectionHistory = [];
@@ -32,12 +33,60 @@ function formatRp(num) {
     return 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
 }
 
-function extractSuggestedNominal(text) {
-    const m = String(text || '').match(/(?:rp\.?\s*)([0-9][0-9.,]*)/i);
-    if (!m) return 0;
-    const raw = m[1].replace(/,\d{1,2}$/, '').replace(/[.,]/g, '');
-    const val = parseInt(raw, 10) || 0;
-    return val >= 1000 ? val : 0;
+function computeClientOrderSummary() {
+    const lineItems = [];
+    let itemsTotal = 0;
+    const sections = Array.isArray(formDoc?.sections) ? formDoc.sections : [];
+
+    for (const sec of sections) {
+        for (const item of (sec.items || [])) {
+            if (!item.enablePricing || !['multiple_choice', 'checkboxes', 'dropdown'].includes(item.type)) continue;
+            const opts = Array.isArray(item.options) ? item.options : [];
+            const val = answersState[item.id];
+            const selected = item.type === 'checkboxes'
+                ? (Array.isArray(val) ? val : [])
+                : (typeof val === 'string' && val ? [val] : []);
+
+            for (const selText of selected) {
+                const opt = opts.find(o => o.text === selText);
+                const unitPrice = Math.max(0, Math.round(Number(opt?.price) || 0));
+                if (unitPrice <= 0) continue;
+                const qty = item.enableQty
+                    ? Math.max(1, Math.min(99, parseInt(quantitiesState[item.id]?.[opt.text], 10) || 1))
+                    : 1;
+                const lineTotal = unitPrice * qty;
+                itemsTotal += lineTotal;
+                lineItems.push({
+                    questionId: item.id,
+                    questionTitle: item.title || '',
+                    itemName: opt.text,
+                    unitPrice,
+                    qty,
+                    lineTotal
+                });
+            }
+        }
+    }
+
+    const isMandatoryMode = formDoc?.payment?.mode === 'mandatory';
+    const fixedBaseAmount = isMandatoryMode ? Math.max(0, Math.round(Number(formDoc?.payment?.baseAmount) || 0)) : 0;
+    const rawSubtotal = fixedBaseAmount + itemsTotal;
+    const fMode = formDoc?.payment?.adminFeeMode || 'auto';
+    const fVal = Number(formDoc?.payment?.adminFeeValue) || 0;
+    const adminFee = rawSubtotal <= 0
+        ? 0
+        : (fMode === 'none' ? 0
+        : (fMode === 'fixed' ? Math.max(0, Math.round(fVal))
+        : (fMode === 'percent' ? Math.max(0, Math.round(rawSubtotal * (fVal / 100))) : Math.max(500, Math.round(rawSubtotal * 0.015)))));
+
+    return {
+        lineItems,
+        itemsTotal,
+        fixedBaseAmount,
+        adminFee,
+        subtotal: rawSubtotal + adminFee,
+        needsGateway: isMandatoryMode || itemsTotal > 0
+    };
 }
 
 function downloadQrCanvasOrImg(containerOrImg, filename, amountLabel, titleLabel) {
@@ -221,8 +270,7 @@ function renderClosedScreen(title, msg, badgeLabel = 'Formulir Ditutup') {
         <div class="fm-paper-card is-header" style="padding:30px 22px; text-align:center;">
             <span class="fm-badge fm-badge-inactive" style="margin-bottom:10px;">${escHtml(badgeLabel)}</span>
             <h2 style="margin:0 0 8px;">${escHtml(title || 'Formulir Tidak Tersedia')}</h2>
-            <p style="margin:0 0 18px; color:#475569; font-size:0.88rem; line-height:1.6;">${escHtml(msg)}</p>
-            <a href="/home/" class="fm-btn fm-btn-primary">Kembali ke Beranda</a>
+            <p style="margin:0; color:#475569; font-size:0.88rem; line-height:1.6;">${escHtml(msg)}</p>
         </div>
     `;
 }
@@ -287,18 +335,27 @@ function renderCurrentFormSection() {
     // Cek apakah ini kemungkinan akhir alur formulir (atau tombol berikutnya)
     const isLastSec = currentSectionIdx >= totalSecs - 1 || sec.afterSectionAction === 'submit';
 
-    // Kotak QR Umum langsung muncul di akhir bila mode === 'qr_umum'
+    const orderSummary = computeClientOrderSummary();
+
+    // Kotak QR Umum langsung muncul di akhir bila mode === 'qr_umum' (tanpa pembuat nominal otomatis KasKuy)
     let qrUmumHtml = '';
     if (isLastSec && formDoc.payment?.mode === 'qr_umum') {
-        const suggestedNominal = extractSuggestedNominal(formDoc.payment.title) || extractSuggestedNominal(formDoc.payment.description) || 10000;
+        const fixedAmt = Number(formDoc.payment?.fixedAmount) || 0;
+        const hideForGateway = orderSummary.itemsTotal > 0;
         qrUmumHtml = `
-            <div class="fm-paper-card" style="border-top:5px solid #d97706;">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+            <div id="viewerQrUmumSectionWrap" class="fm-paper-card ${hideForGateway ? 'fm-hidden' : ''}" style="border-top:5px solid #d97706;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
                     <h3 style="margin:0; font-size:1rem;"><i class="fa-solid fa-qrcode" style="color:#d97706;"></i> ${escHtml(formDoc.payment.title || 'Scan QRIS Pembayaran')}</h3>
                     <span class="fm-badge fm-badge-paid"><i class="fa-solid fa-shield-halved"></i> QRIS Resmi</span>
                 </div>
+                ${fixedAmt > 0 ? `
+                    <div style="background:#fffbeb; border:1.5px solid #fcd34d; color:#92400e; padding:10px 12px; border-radius:10px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:0.86rem;">
+                        <span><strong>Informasi Pembayaran:</strong></span>
+                        <strong style="font-size:1.05rem; color:#003366;">Sebesar ${formatRp(fixedAmt)}</strong>
+                    </div>
+                ` : ''}
                 <p style="margin:0 0 12px; font-size:0.8rem; color:#64748b;">
-                    Pindai langsung dengan mobile banking atau e-wallet (BCA, Mandiri, BRI, BNI, GoPay, OVO, DANA, ShopeePay).
+                    Pindai QRIS di bawah langsung dengan mobile banking atau e-wallet Anda (BCA, Mandiri, BRI, BNI, GoPay, OVO, DANA, ShopeePay).
                 </p>
                 <div id="viewerQrUmumBox" style="text-align:center; padding:14px; background:#f8fafc; border-radius:14px; border:1px solid #e2e8f0;">
                     ${formDoc.payment.qrImage
@@ -313,21 +370,6 @@ function renderCurrentFormSection() {
                            </div>`}
                 </div>
 
-                <div style="margin-top:12px; padding:10px 12px; background:#f8fafc; border-radius:12px; border:1px solid #e2e8f0;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                        <span style="font-size:0.78rem; font-weight:700; color:#003366;"><i class="fa-solid fa-bolt" style="color:#d97706;"></i> Butuh QRIS Nominal Otomatis (KasKuy)?</span>
-                        <button type="button" id="btnToggleOpenKaskuy" class="fm-btn fm-btn-outline fm-btn-sm">Buat QRIS Gateway</button>
-                    </div>
-                    <div id="openKaskuyPanel" class="fm-hidden" style="margin-top:10px; border-top:1px dashed #cbd5e1; padding-top:10px;">
-                        <label class="fm-field-label" style="font-size:0.76rem;">Nominal Pembayaran (Rp, min. Rp 1.000)</label>
-                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                            <input type="number" id="inputOpenKaskuyNominal" class="fm-input" min="1000" step="500" value="${suggestedNominal}" style="flex:1 1 130px; min-width:0;">
-                            <button type="button" id="btnGenerateOpenKaskuy" class="fm-btn fm-btn-primary fm-btn-sm" style="white-space:nowrap;">Tampilkan QRIS</button>
-                        </div>
-                        <div id="openKaskuyResultBox" style="margin-top:10px;"></div>
-                    </div>
-                </div>
-
                 <div style="margin-top:12px;">
                     <label class="fm-field-label">Unggah Bukti Scan / Transfer (Opsional — Base64)</label>
                     <label class="fm-btn fm-btn-outline fm-btn-sm fm-file-pick-label" style="cursor:pointer;">
@@ -336,32 +378,6 @@ function renderCurrentFormSection() {
                         <input type="file" accept="image/*" id="viewerOptionalProofFile" hidden>
                     </label>
                     ${optionalProofBase64 ? `<img src="${optionalProofBase64}" style="max-width:100%; max-height:130px; border-radius:8px; margin-top:8px; display:block;">` : ''}
-                </div>
-            </div>
-        `;
-    }
-
-    // Kotak Info Harga Asli + Biaya Admin untuk Pembayaran Wajib
-    let mandatoryInfoBannerHtml = '';
-    if (isLastSec && formDoc.payment?.mode === 'mandatory') {
-        const base = Number(formDoc.payment.baseAmount) || 0;
-        const fMode = formDoc.payment.adminFeeMode || 'auto';
-        const fVal = Number(formDoc.payment.adminFeeValue) || 0;
-        const fee = fMode === 'none' ? 0
-            : (fMode === 'fixed' ? fVal
-            : (fMode === 'percent' ? Math.round(base * (fVal / 100)) : Math.max(500, Math.round(base * 0.015))));
-        mandatoryInfoBannerHtml = `
-            <div class="fm-qris-invoice-box">
-                <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
-                    <strong style="color:#003366; font-size:0.95rem;"><i class="fa-solid fa-shield-halved" style="color:#d97706;"></i> ${escHtml(formDoc.payment.title || 'Pembayaran Wajib Formulir')}</strong>
-                    <span class="fm-badge fm-badge-paid">Wajib QRIS</span>
-                </div>
-                <div style="font-size:0.8rem; color:#334155;">
-                    <div style="display:flex; justify-content:space-between;"><span>Harga Asli:</span><b>${formatRp(base)}</b></div>
-                    <div style="display:flex; justify-content:space-between; color:#b45309;"><span>Biaya Admin:</span><b>+ ${formatRp(fee)}</b></div>
-                    <div style="display:flex; justify-content:space-between; border-top:1px dashed #cbd5e1; margin-top:6px; padding-top:6px;">
-                        <span>Subtotal (+ kode unik 3 digit saat QR muncul):</span><strong>${formatRp(base + fee)}</strong>
-                    </div>
                 </div>
             </div>
         `;
@@ -380,7 +396,7 @@ function renderCurrentFormSection() {
                 <button type="button" id="btnViewerReset" class="fm-btn fm-btn-ghost fm-btn-sm">Kosongkan Formulir</button>
                 ${isLastSec ? `
                     <button type="button" id="btnViewerFinalSubmit" class="fm-btn fm-btn-primary">
-                        ${formDoc.payment?.mode === 'mandatory'
+                        ${orderSummary.needsGateway
                             ? `<i class="fa-solid fa-qrcode"></i> Bayar QRIS &amp; Kirim Formulir`
                             : `<i class="fa-solid fa-paper-plane"></i> Kirim Formulir`}
                     </button>
@@ -407,17 +423,70 @@ function renderCurrentFormSection() {
             ${sectionTitleHtml}
             ${itemsHtml}
             ${qrUmumHtml}
-            ${mandatoryInfoBannerHtml}
+            <div id="viewerOrderSummaryBox" class="${isLastSec && orderSummary.needsGateway ? '' : 'fm-hidden'}"></div>
             <div id="viewerPaymentGateRoot"></div>
             ${navBtnsHtml}
         </div>
     `;
+
+    syncDynamicOrderUi();
 
     if (isLastSec && formDoc.payment?.mode === 'qr_umum') {
         initQrUmumSection();
     }
 
     bindViewerSectionEvents(sec, items);
+}
+
+function syncDynamicOrderUi() {
+    const summary = computeClientOrderSummary();
+    const sections = formDoc?.sections || [];
+    const sec = sections[currentSectionIdx] || sections[0];
+    const isLastSec = currentSectionIdx >= sections.length - 1 || sec?.afterSectionAction === 'submit';
+
+    const qrUmumWrap = document.getElementById('viewerQrUmumSectionWrap');
+    if (qrUmumWrap) {
+        qrUmumWrap.classList.toggle('fm-hidden', summary.itemsTotal > 0);
+    }
+
+    const summaryBox = document.getElementById('viewerOrderSummaryBox');
+    if (summaryBox) {
+        if (isLastSec && summary.needsGateway) {
+            summaryBox.className = 'fm-qris-invoice-box';
+            const headerLabel = summary.lineItems.length > 0 && formDoc.payment?.mode !== 'mandatory'
+                ? 'Rincian Pembelian & Pembayaran QRIS Gateway'
+                : (formDoc.payment?.title || 'Pembayaran QRIS Gateway');
+            summaryBox.innerHTML = `
+                <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                    <strong style="color:#003366; font-size:0.95rem;"><i class="fa-solid fa-shield-halved" style="color:#d97706;"></i> ${escHtml(headerLabel)}</strong>
+                    <span class="fm-badge fm-badge-paid">Otomatis QRIS Gateway</span>
+                </div>
+                <div style="font-size:0.8rem; color:#334155; display:flex; flex-direction:column; gap:4px;">
+                    ${summary.fixedBaseAmount > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Biaya Dasar / Paket:</span><b>${formatRp(summary.fixedBaseAmount)}</b></div>` : ''}
+                    ${summary.lineItems.map(li => `
+                        <div style="display:flex; justify-content:space-between; gap:8px;">
+                            <span>${escHtml(li.itemName)} <span style="color:#64748b;">(${li.qty}x @ ${formatRp(li.unitPrice)})</span></span>
+                            <b>${formatRp(li.lineTotal)}</b>
+                        </div>
+                    `).join('')}
+                    ${summary.adminFee > 0 ? `<div style="display:flex; justify-content:space-between; color:#b45309;"><span>Biaya Admin:</span><b>+ ${formatRp(summary.adminFee)}</b></div>` : ''}
+                    <div style="display:flex; justify-content:space-between; border-top:1px dashed #cbd5e1; margin-top:4px; padding-top:6px;">
+                        <span>Subtotal (+ kode unik 3 digit saat QR muncul):</span><strong>${formatRp(summary.subtotal)}</strong>
+                    </div>
+                </div>
+            `;
+        } else {
+            summaryBox.className = 'fm-hidden';
+            summaryBox.innerHTML = '';
+        }
+    }
+
+    const submitBtn = document.getElementById('btnViewerFinalSubmit');
+    if (submitBtn && !submitBtn.disabled) {
+        submitBtn.innerHTML = summary.needsGateway
+            ? `<i class="fa-solid fa-qrcode"></i> Bayar QRIS &amp; Kirim Formulir`
+            : `<i class="fa-solid fa-paper-plane"></i> Kirim Formulir`;
+    }
 }
 
 async function initQrUmumSection() {
@@ -465,48 +534,11 @@ async function initQrUmumSection() {
         } else {
             box.innerHTML = `
                 <div style="padding:12px; color:#9a3412; background:#fff7ed; border:1px solid #fdba74; border-radius:10px; font-size:0.8rem;">
-                    <strong><i class="fa-solid fa-circle-info"></i> Gunakan QRIS Otomatis KasKuy di bawah</strong><br>
-                    Gambar QRIS statis belum diunggah admin. Klik <b>Tampilkan QRIS</b> pada panel di bawah untuk membuat QRIS resmi berstandar nasional sesuai nominal Anda.
+                    <strong><i class="fa-solid fa-triangle-exclamation"></i> Gambar QRIS Belum Diunggah Admin</strong><br>
+                    Silakan unggah QRIS di menu Admin → Upload QRIS Pembayaran agar tampil di kotak ini.
                 </div>`;
-            document.getElementById('openKaskuyPanel')?.classList.remove('fm-hidden');
         }
     }
-
-    document.getElementById('btnToggleOpenKaskuy')?.addEventListener('click', () => {
-        document.getElementById('openKaskuyPanel')?.classList.toggle('fm-hidden');
-    });
-
-    document.getElementById('btnGenerateOpenKaskuy')?.addEventListener('click', async () => {
-        const nom = Math.max(1000, Math.round(Number(document.getElementById('inputOpenKaskuyNominal')?.value) || 0));
-        const resBox = document.getElementById('openKaskuyResultBox');
-        const btnGen = document.getElementById('btnGenerateOpenKaskuy');
-        if (!resBox || !btnGen) return;
-        btnGen.disabled = true;
-        btnGen.textContent = 'Membuat QRIS...';
-        try {
-            const firstTextAns = Object.values(answersState).find(v => typeof v === 'string' && v.trim() && !v.startsWith('data:'));
-            const r = await fetch('/api/qris?action=create-form-open', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    slug: formDoc.slug,
-                    formTitle: formDoc.payment?.title || formDoc.title,
-                    baseAmount: nom,
-                    responderName: firstTextAns || emailState || 'Responden',
-                    responderEmail: emailState || ''
-                })
-            });
-            const inv = await r.json();
-            if (!r.ok || !inv.ok) throw new Error(inv.error || 'Gagal terhubung ke gateway KasKuy.');
-            paymentOrderState = { ...inv, paid: false };
-            renderKasKuyVisualInto(resBox, inv, formDoc.title);
-        } catch (err) {
-            resBox.innerHTML = `<div style="color:#b91c1c; font-size:0.8rem;">${escHtml(err.message)}</div>`;
-        } finally {
-            btnGen.disabled = false;
-            btnGen.textContent = 'Tampilkan QRIS';
-        }
-    });
 }
 
 function renderKasKuyVisualInto(targetEl, inv, subtitle) {
@@ -609,15 +641,42 @@ function renderQuestionForRespondent(item) {
         const curOtherVal = !isMulti
             ? (val && !optTexts.includes(val) ? val : '')
             : (selectedArr.find(x => !optTexts.includes(x)) || '');
+        const hasAnyPrice = Boolean(item.enablePricing) && opts.some(o => Number(o.price) > 0);
 
         inputHtml = `<div style="display:flex; flex-direction:column; gap:8px;">
             ${opts.map(opt => {
                 const checked = isMulti ? selectedArr.includes(opt.text) : (val === opt.text);
+                const optPrice = hasAnyPrice ? Math.max(0, Math.round(Number(opt.price) || 0)) : 0;
+                const curQty = Math.max(1, Math.min(99, parseInt(quantitiesState[item.id]?.[opt.text], 10) || 1));
+
+                if (!hasAnyPrice) {
+                    return `
+                        <label class="fm-choice-label">
+                            <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${item.id}" data-q-choice="${item.id}" value="${escHtml(opt.text)}" ${checked ? 'checked' : ''}>
+                            <span>${escHtml(opt.text)}</span>
+                        </label>
+                    `;
+                }
                 return `
-                    <label class="fm-choice-label">
-                        <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${item.id}" data-q-choice="${item.id}" value="${escHtml(opt.text)}" ${checked ? 'checked' : ''}>
-                        <span>${escHtml(opt.text)}</span>
-                    </label>
+                    <div class="fm-choice-price-wrap">
+                        <label class="fm-choice-price-top">
+                            <span class="fm-choice-price-left">
+                                <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${item.id}" data-q-choice="${item.id}" value="${escHtml(opt.text)}" ${checked ? 'checked' : ''}>
+                                <span>${escHtml(opt.text)}</span>
+                            </span>
+                            ${optPrice > 0 ? `<span class="fm-price-pill">${formatRp(optPrice)}</span>` : `<span style="font-size:0.72rem;color:#64748b;">Gratis</span>`}
+                        </label>
+                        ${item.enableQty && optPrice > 0 ? `
+                            <div class="fm-qty-bar ${checked ? '' : 'fm-hidden'}" data-qty-bar="${item.id}::${escHtml(opt.text)}">
+                                <span>Jumlah:</span>
+                                <div class="fm-qty-stepper">
+                                    <button type="button" class="fm-qty-btn" data-qty-step="-1" data-q-qty-id="${item.id}" data-q-qty-opt="${escHtml(opt.text)}" aria-label="Kurangi">-</button>
+                                    <input type="number" class="fm-qty-input" min="1" max="99" value="${curQty}" data-qty-input="${item.id}" data-q-qty-opt="${escHtml(opt.text)}">
+                                    <button type="button" class="fm-qty-btn" data-qty-step="1" data-q-qty-id="${item.id}" data-q-qty-opt="${escHtml(opt.text)}" aria-label="Tambah">+</button>
+                                </div>
+                            </div>
+                        ` : ''}
+                    </div>
                 `;
             }).join('')}
             ${item.allowOther ? `
@@ -630,11 +689,27 @@ function renderQuestionForRespondent(item) {
         </div>`;
     } else if (item.type === 'dropdown') {
         const opts = item.shuffleOptions ? shuffleArrayDeterministic(item.options || []) : (item.options || []);
+        const selOpt = opts.find(o => o.text === val);
+        const selPrice = item.enablePricing ? Math.max(0, Math.round(Number(selOpt?.price) || 0)) : 0;
+        const curQty = selOpt ? Math.max(1, Math.min(99, parseInt(quantitiesState[item.id]?.[selOpt.text], 10) || 1)) : 1;
         inputHtml = `
             <select class="fm-select" data-q-id="${item.id}">
                 <option value="">-- Pilih Jawaban --</option>
-                ${opts.map(o => `<option value="${escHtml(o.text)}" ${val === o.text ? 'selected' : ''}>${escHtml(o.text)}</option>`).join('')}
+                ${opts.map(o => {
+                    const p = item.enablePricing ? Math.max(0, Math.round(Number(o.price) || 0)) : 0;
+                    return `<option value="${escHtml(o.text)}" ${val === o.text ? 'selected' : ''}>${escHtml(o.text)}${p > 0 ? ` (${formatRp(p)})` : ''}</option>`;
+                }).join('')}
             </select>
+            ${item.enablePricing && item.enableQty ? `
+                <div id="dropQtyBar_${item.id}" class="fm-qty-bar ${selPrice > 0 ? '' : 'fm-hidden'}" style="margin-top:8px;">
+                    <span>Jumlah:</span>
+                    <div class="fm-qty-stepper">
+                        <button type="button" class="fm-qty-btn" data-qty-step="-1" data-q-qty-id="${item.id}" data-q-qty-opt="__dropdown__" aria-label="Kurangi">-</button>
+                        <input type="number" class="fm-qty-input" min="1" max="99" value="${curQty}" data-qty-input="${item.id}" data-q-qty-opt="__dropdown__">
+                        <button type="button" class="fm-qty-btn" data-qty-step="1" data-q-qty-id="${item.id}" data-q-qty-opt="__dropdown__" aria-label="Tambah">+</button>
+                    </div>
+                </div>
+            ` : ''}
         `;
     } else if (item.type === 'linear_scale') {
         const min = Number(item.scaleMin ?? 1);
@@ -775,9 +850,56 @@ function bindViewerSectionEvents(sec, items) {
         renderCurrentFormSection();
     });
 
+    const invalidateUnpaidOrder = () => {
+        if (paymentOrderState && !paymentOrderState.paid) {
+            paymentOrderState = null;
+            if (paymentPollingTimer) clearInterval(paymentPollingTimer);
+            if (paymentCountdownTimer) clearInterval(paymentCountdownTimer);
+            const gRoot = document.getElementById('viewerPaymentGateRoot');
+            if (gRoot) gRoot.innerHTML = '';
+            const submitBtn = document.getElementById('btnViewerFinalSubmit');
+            if (submitBtn) submitBtn.classList.remove('fm-hidden');
+        }
+        syncDynamicOrderUi();
+    };
+
+    const syncItemQtyBars = (qId) => {
+        const item = items.find(x => x.id === qId);
+        if (!item) return;
+        const val = answersState[qId];
+        if (item.type === 'dropdown') {
+            const bar = root.querySelector(`#dropQtyBar_${qId}`);
+            if (bar) {
+                const selOpt = (item.options || []).find(o => o.text === val);
+                const hasPrice = Boolean(item.enablePricing) && Number(selOpt?.price) > 0;
+                bar.classList.toggle('fm-hidden', !hasPrice);
+                const inp = bar.querySelector('input[data-qty-input]');
+                if (inp && selOpt) {
+                    inp.value = Math.max(1, Math.min(99, parseInt(quantitiesState[qId]?.[selOpt.text], 10) || 1));
+                }
+            }
+            return;
+        }
+        root.querySelectorAll(`[data-qty-bar^="${qId}::"]`).forEach(bar => {
+            const optText = bar.dataset.qtyBar.slice(qId.length + 2);
+            const isSel = item.type === 'checkboxes'
+                ? (Array.isArray(val) && val.includes(optText))
+                : (val === optText);
+            bar.classList.toggle('fm-hidden', !isSel);
+        });
+    };
+
     root.querySelectorAll('[data-q-id]').forEach(el => {
-        el.addEventListener('input', () => { answersState[el.dataset.qId] = el.value; });
-        el.addEventListener('change', () => { answersState[el.dataset.qId] = el.value; });
+        el.addEventListener('input', () => {
+            answersState[el.dataset.qId] = el.value;
+            syncItemQtyBars(el.dataset.qId);
+            invalidateUnpaidOrder();
+        });
+        el.addEventListener('change', () => {
+            answersState[el.dataset.qId] = el.value;
+            syncItemQtyBars(el.dataset.qId);
+            invalidateUnpaidOrder();
+        });
     });
 
     root.querySelectorAll('[data-q-choice]').forEach(el => {
@@ -791,7 +913,40 @@ function bindViewerSectionEvents(sec, items) {
                 if (!el.checked) answersState[qId] = list.filter(x => x !== el.value);
                 else answersState[qId] = list;
             }
+            syncItemQtyBars(qId);
+            invalidateUnpaidOrder();
         });
+    });
+
+    const updateQtyValue = (qId, rawOpt, nextQty) => {
+        const cleanQty = Math.max(1, Math.min(99, parseInt(nextQty, 10) || 1));
+        const optKey = rawOpt === '__dropdown__' ? String(answersState[qId] || '') : rawOpt;
+        if (!optKey) return;
+        quantitiesState[qId] = quantitiesState[qId] || {};
+        quantitiesState[qId][optKey] = cleanQty;
+        const inpSelector = rawOpt === '__dropdown__'
+            ? `#dropQtyBar_${qId} input[data-qty-input]`
+            : `[data-qty-bar="${qId}::${CSS.escape(optKey)}"] input[data-qty-input]`;
+        const inpEl = root.querySelector(inpSelector);
+        if (inpEl) inpEl.value = cleanQty;
+        invalidateUnpaidOrder();
+    };
+
+    root.querySelectorAll('[data-qty-step]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            const qId = btn.dataset.qQtyId;
+            const rawOpt = btn.dataset.qQtyOpt;
+            const delta = parseInt(btn.dataset.qtyStep, 10) || 0;
+            const optKey = rawOpt === '__dropdown__' ? String(answersState[qId] || '') : rawOpt;
+            const cur = Math.max(1, parseInt(quantitiesState[qId]?.[optKey], 10) || 1);
+            updateQtyValue(qId, rawOpt, cur + delta);
+        });
+    });
+
+    root.querySelectorAll('[data-qty-input]').forEach(inp => {
+        inp.addEventListener('input', () => updateQtyValue(inp.dataset.qtyInput, inp.dataset.qQtyOpt, inp.value));
+        inp.addEventListener('change', () => updateQtyValue(inp.dataset.qtyInput, inp.dataset.qQtyOpt, inp.value));
     });
 
     root.querySelectorAll('[data-q-other-text]').forEach(el => {
@@ -849,6 +1004,8 @@ function bindViewerSectionEvents(sec, items) {
         const c = await Swal.fire({ title: 'Kosongkan seluruh jawaban?', icon: 'warning', showCancelButton: true, confirmButtonText: 'Ya, Kosongkan', cancelButtonText: 'Batal' });
         if (!c.isConfirmed) return;
         answersState = {};
+        quantitiesState = {};
+        paymentOrderState = null;
         emailState = '';
         currentSectionIdx = 0;
         sectionHistory = [];
@@ -883,14 +1040,15 @@ function bindViewerSectionEvents(sec, items) {
 }
 
 async function handleSubmitFlow() {
-    if (formDoc.payment?.mode === 'mandatory' && (!paymentOrderState || !paymentOrderState.paid)) {
-        await openMandatoryPaymentPanel();
+    const orderSummary = computeClientOrderSummary();
+    if (orderSummary.needsGateway && (!paymentOrderState || !paymentOrderState.paid)) {
+        await openMandatoryPaymentPanel(orderSummary);
         return;
     }
     await submitFinalFormToServer(paymentOrderState?.orderId || '');
 }
 
-async function openMandatoryPaymentPanel() {
+async function openMandatoryPaymentPanel(orderSummary) {
     const gateRoot = document.getElementById('viewerPaymentGateRoot');
     const submitBtn = document.getElementById('btnViewerFinalSubmit');
     if (submitBtn) {
@@ -899,6 +1057,7 @@ async function openMandatoryPaymentPanel() {
     }
 
     try {
+        const summary = orderSummary || computeClientOrderSummary();
         const firstTextAns = Object.values(answersState).find(v => typeof v === 'string' && v.trim() && !v.startsWith('data:'));
         const res = await fetch('/api/qris?action=create-form', {
             method: 'POST',
@@ -906,31 +1065,39 @@ async function openMandatoryPaymentPanel() {
             body: JSON.stringify({
                 slug: formDoc.slug,
                 formTitle: formDoc.title,
-                baseAmount: formDoc.payment.baseAmount,
-                adminFeeMode: formDoc.payment.adminFeeMode || 'auto',
-                adminFeeValue: formDoc.payment.adminFeeValue || 0,
+                baseAmount: formDoc.payment?.mode === 'mandatory' ? (formDoc.payment.baseAmount || 0) : 0,
+                adminFeeMode: formDoc.payment?.adminFeeMode || 'auto',
+                adminFeeValue: formDoc.payment?.adminFeeValue || 0,
+                answers: answersState,
+                quantities: quantitiesState,
                 responderName: firstTextAns || emailState || 'Responden',
                 responderEmail: emailState || ''
             })
         });
         const inv = await res.json();
         if (!inv.ok || !res.ok) throw new Error(inv.error || 'Gagal membuat invoice QRIS.');
+        if (inv.freeOrder) {
+            await submitFinalFormToServer('');
+            return;
+        }
         paymentOrderState = { ...inv, paid: false };
         if (submitBtn) submitBtn.classList.add('fm-hidden');
 
+        const lineItems = Array.isArray(inv.lineItems) ? inv.lineItems : summary.lineItems;
         gateRoot.innerHTML = `
             <div class="fm-paper-card fm-qris-invoice-box" style="margin-top:4px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
                     <div>
-                        <strong style="font-size:1rem; color:#003366;">Selesaikan Pembayaran QRIS Wajib</strong>
+                        <strong style="font-size:1rem; color:#003366;">Selesaikan Pembayaran QRIS Gateway</strong>
                         <div style="font-size:0.72rem; color:#64748b; font-family:monospace;">Invoice: ${escHtml(inv.orderId)}</div>
                     </div>
                     <span class="fm-badge fm-badge-inactive" id="payCountdownBadge"><i class="fa-regular fa-clock"></i> 20:00</span>
                 </div>
 
                 <div style="background:#ffffff; border-radius:12px; padding:12px; border:1px solid #e2e8f0; font-size:0.82rem; margin-bottom:14px;">
-                    <div style="display:flex; justify-content:space-between;"><span>Harga Asli Formulir:</span><strong>${formatRp(inv.baseAmount)}</strong></div>
-                    <div style="display:flex; justify-content:space-between; color:#b45309;"><span>Biaya Admin Sistem:</span><strong>+ ${formatRp(inv.adminFee)}</strong></div>
+                    ${Number(inv.baseAmount) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Harga Dasar Formulir:</span><strong>${formatRp(inv.baseAmount)}</strong></div>` : ''}
+                    ${lineItems.map(li => `<div style="display:flex; justify-content:space-between; gap:8px;"><span>${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}):</span><strong>${formatRp(li.lineTotal)}</strong></div>`).join('')}
+                    ${Number(inv.adminFee) > 0 ? `<div style="display:flex; justify-content:space-between; color:#b45309;"><span>Biaya Admin Sistem:</span><strong>+ ${formatRp(inv.adminFee)}</strong></div>` : ''}
                     <div style="display:flex; justify-content:space-between; color:#0284c7;"><span>Kode Unik Verifikasi:</span><strong>+ ${formatRp(inv.uniqueCode)}</strong></div>
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-top:1.5px dashed #cbd5e1; margin-top:8px; padding-top:8px;">
                         <span style="font-weight:700;">Total Harus Dibayar:</span>
@@ -1075,6 +1242,7 @@ async function submitFinalFormToServer(paymentOrderId) {
                 action: 'form-submit',
                 slug: formDoc.slug,
                 answers: answersState,
+                quantities: quantitiesState,
                 responderEmail: emailState,
                 deviceKey: getDeviceKey(),
                 paymentOrderId,
@@ -1113,10 +1281,17 @@ function renderSuccessScreen(resData) {
         </div>
     ` : '';
 
+    const receiptItemsHtml = (pay && Array.isArray(pay.lineItems) && pay.lineItems.length)
+        ? `<div style="margin-top:6px; padding-top:6px; border-top:1px dashed #86efac;">
+               ${pay.lineItems.map(li => `<div>&bull; ${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}) = <b>${formatRp(li.lineTotal)}</b></div>`).join('')}
+           </div>`
+        : '';
+
     const payReceiptHtml = (pay && pay.mode === 'mandatory') ? `
         <div style="margin-top:12px; padding:12px; background:#ecfdf5; border:1px solid #86efac; border-radius:12px; font-size:0.8rem; color:#14532d; text-align:left;">
             <b><i class="fa-solid fa-receipt"></i> Tanda Terima Pembayaran Terverifikasi</b><br>
             Invoice: <code>${escHtml(pay.orderId)}</code> &bull; Total: <b>${formatRp(pay.totalAmount)}</b> (${escHtml(pay.status)})
+            ${receiptItemsHtml}
         </div>
     ` : '';
 
@@ -1130,17 +1305,17 @@ function renderSuccessScreen(resData) {
             <div style="font-size:0.74rem; font-family:monospace; color:#64748b;">Kode Referensi: ${escHtml(resData.responseId)}</div>
             ${payReceiptHtml}
             ${quizHtml}
-            <div style="display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap;">
-                ${!formDoc.limitOneResponse ? `
+            ${!formDoc.limitOneResponse ? `
+                <div style="display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap;">
                     <button type="button" id="btnSubmitAnother" class="fm-btn fm-btn-outline">Kirim Tanggapan Lain</button>
-                ` : ''}
-                <a href="/home/" class="fm-btn fm-btn-primary">Selesai &amp; ke Beranda</a>
-            </div>
+                </div>
+            ` : ''}
         </div>
     `;
 
     document.getElementById('btnSubmitAnother')?.addEventListener('click', () => {
         answersState = {};
+        quantitiesState = {};
         paymentOrderState = null;
         optionalProofBase64 = '';
         mandatoryProofBase64 = '';

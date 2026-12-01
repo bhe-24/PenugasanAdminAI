@@ -481,44 +481,116 @@ async function getStaticMerchantQrFallback(formQrisImage = null) {
   return null;
 }
 
+function computeServerFormItems(formSchema, answers = {}, quantities = {}) {
+  const lineItems = [];
+  let itemsTotal = 0;
+  const sections = Array.isArray(formSchema?.sections) ? formSchema.sections : [];
+  for (const sec of sections) {
+    for (const item of (sec.items || [])) {
+      if (!item.enablePricing || !['multiple_choice', 'checkboxes', 'dropdown'].includes(item.type)) continue;
+      const opts = Array.isArray(item.options) ? item.options : [];
+      const val = answers?.[item.id];
+      const selected = item.type === 'checkboxes'
+        ? (Array.isArray(val) ? val : [])
+        : (typeof val === 'string' && val ? [val] : []);
+      for (const selText of selected) {
+        const opt = opts.find(o => o.text === selText);
+        const unitPrice = Math.max(0, Math.round(Number(opt?.price) || 0));
+        if (unitPrice <= 0) continue;
+        const qty = item.enableQty
+          ? Math.max(1, Math.min(99, parseInt(quantities?.[item.id]?.[opt.text], 10) || 1))
+          : 1;
+        const lineTotal = unitPrice * qty;
+        itemsTotal += lineTotal;
+        lineItems.push({
+          questionId: item.id,
+          questionTitle: String(item.title || '').slice(0, 80),
+          itemName: String(opt.text || '').slice(0, 100),
+          unitPrice,
+          qty,
+          lineTotal
+        });
+      }
+    }
+  }
+  return { lineItems, itemsTotal };
+}
+
 /* ===== action: create-form & create-form-open (KasKuy Gateway persis payment.html + fallback QRIS merchant resmi) ===== */
 async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
   const body = JSON.parse(raw || '{}');
   const slug = String(body.slug || '').trim().toLowerCase();
   let formTitle = String(body.formTitle || 'Pembayaran Formulir Cendekia');
-  let baseAmount = Math.max(1000, Math.round(Number(body.baseAmount) || 0));
+  let baseAmount = Math.max(0, Math.round(Number(body.baseAmount) || 0));
   let adminFeeMode = isOpenAmount ? 'none' : (body.adminFeeMode || 'auto');
   let adminFeeValue = isOpenAmount ? 0 : (Number(body.adminFeeValue) || 0);
   let formCustomQr = null;
+  let lineItems = [];
+  let itemsTotal = 0;
 
-  // Prioritaskan nominal otoritatif dari Firestore formulir untuk mode mandatory
+  // Prioritaskan nominal & harga item otoritatif dari Firestore formulir
+  let fData = null;
   if (db && slug) {
     try {
       const fSnap = await db.doc('forms/' + slug).get();
-      if (fSnap.exists) {
-        const fData = fSnap.data() || {};
-        formTitle = fData.title || formTitle;
-        if (!isOpenAmount && fData.payment && Number(fData.payment.baseAmount) > 0) {
-          baseAmount = Math.max(1000, Math.round(Number(fData.payment.baseAmount)));
-          adminFeeMode = fData.payment.adminFeeMode || 'auto';
-          adminFeeValue = Number(fData.payment.adminFeeValue) || 0;
-        }
-        if (fData.payment && fData.payment.qrImage) {
-          formCustomQr = fData.payment.qrImage;
-        }
-      }
+      if (fSnap.exists) fData = fSnap.data() || {};
     } catch (e) {
       console.warn('Read form schema for payment warn:', e.message);
     }
   }
 
+  if (fData) {
+    formTitle = fData.title || formTitle;
+    if (fData.payment && fData.payment.qrImage) {
+      formCustomQr = fData.payment.qrImage;
+    }
+    if (!isOpenAmount) {
+      const computed = computeServerFormItems(fData, body.answers, body.quantities);
+      lineItems = computed.lineItems;
+      itemsTotal = computed.itemsTotal;
+      if (fData.payment?.mode === 'mandatory') {
+        baseAmount = Math.max(0, Math.round(Number(fData.payment.baseAmount) || 0));
+        adminFeeMode = fData.payment.adminFeeMode || 'auto';
+        adminFeeValue = Number(fData.payment.adminFeeValue) || 0;
+      } else {
+        baseAmount = 0;
+        adminFeeMode = fData.payment?.adminFeeMode || 'auto';
+        adminFeeValue = Number(fData.payment?.adminFeeValue) || 0;
+      }
+    }
+  }
+
+  if (isOpenAmount) {
+    baseAmount = Math.max(1000, baseAmount);
+  }
+
+  const principalAmount = baseAmount + itemsTotal;
+  if (principalAmount <= 0) {
+    return res.json({
+      ok: true,
+      freeOrder: true,
+      baseAmount: 0,
+      itemsTotal: 0,
+      lineItems: [],
+      adminFee: 0,
+      subtotal: 0,
+      uniqueCode: 0,
+      totalAmount: 0
+    });
+  }
+
   const fallbackStaticQrImage = await getStaticMerchantQrFallback(formCustomQr);
-  const adminFee = calculateFormAdminFee(baseAmount, adminFeeMode, adminFeeValue);
-  const subtotal = baseAmount + adminFee;
+  const adminFee = calculateFormAdminFee(principalAmount, adminFeeMode, adminFeeValue);
+  const subtotal = principalAmount + adminFee;
+  if (subtotal < 1000) {
+    return res.status(400).json({ error: 'Minimal transaksi QRIS Gateway adalah Rp 1.000.' });
+  }
+
   const orderId = body.orderId || `FRM-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 899)}`;
   const responderName = String(body.responderName || 'Responden Formulir').slice(0, 80);
   const responderEmail = String(body.responderEmail || '').slice(0, 120);
-  const cleanDesc = formTitle.replace(/[^a-zA-Z0-9 .,:()/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48) || 'Pembayaran Formulir';
+  const itemSummaryNote = lineItems.length ? ` - ${lineItems.map(li => `${li.qty}x ${li.itemName}`).join(', ')}` : '';
+  const cleanDesc = (`${formTitle}${itemSummaryNote}`).replace(/[^a-zA-Z0-9 .,:()/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48) || 'Pembayaran Formulir';
 
   let inv;
   let uniqueCode = 0;
@@ -557,6 +629,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     slug,
     formTitle,
     baseAmount,
+    itemsTotal,
+    lineItems,
     adminFee,
     subtotal,
     uniqueCode,
@@ -576,7 +650,7 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     try {
       await db.doc('form_payments/' + orderId).set(record);
       await recordPaymentNotification(orderId, 'pending', {
-        packageName: `Formulir: ${formTitle}`,
+        packageName: `Formulir: ${formTitle}${itemSummaryNote ? ` (${lineItems.map(x => `${x.qty}x ${x.itemName}`).join(', ')})` : ''}`.slice(0, 120),
         userName: responderName,
         userEmail: responderEmail,
         amount: inv.amount,
@@ -593,6 +667,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     orderId,
     gatewayId: inv.gatewayId,
     baseAmount,
+    itemsTotal,
+    lineItems,
     adminFee,
     subtotal,
     uniqueCode,

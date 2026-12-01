@@ -460,6 +460,41 @@ async function enrichFormPaymentQrIfNeeded(fb, formObj) {
     return formObj;
 }
 
+function computeFormOrderItemsServer(formSchema, answers = {}, quantities = {}) {
+    const lineItems = [];
+    let itemsTotal = 0;
+    const sections = Array.isArray(formSchema?.sections) ? formSchema.sections : [];
+    for (const sec of sections) {
+        for (const item of (sec.items || [])) {
+            if (!item.enablePricing || !['multiple_choice', 'checkboxes', 'dropdown'].includes(item.type)) continue;
+            const opts = Array.isArray(item.options) ? item.options : [];
+            const val = answers?.[item.id];
+            const selected = item.type === 'checkboxes'
+                ? (Array.isArray(val) ? val : [])
+                : (typeof val === 'string' && val ? [val] : []);
+            for (const selText of selected) {
+                const opt = opts.find(o => o.text === selText);
+                const unitPrice = Math.max(0, Math.round(Number(opt?.price) || 0));
+                if (unitPrice <= 0) continue;
+                const qty = item.enableQty
+                    ? Math.max(1, Math.min(99, parseInt(quantities?.[item.id]?.[opt.text], 10) || 1))
+                    : 1;
+                const lineTotal = unitPrice * qty;
+                itemsTotal += lineTotal;
+                lineItems.push({
+                    questionId: item.id,
+                    questionTitle: String(item.title || '').slice(0, 80),
+                    itemName: String(opt.text || '').slice(0, 100),
+                    unitPrice,
+                    qty,
+                    lineTotal
+                });
+            }
+        }
+    }
+    return { lineItems, itemsTotal };
+}
+
 async function getFormBySlugServer(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     if (!clean) return null;
@@ -3496,6 +3531,7 @@ ATURAN KETAT:
                         mode: ['none', 'qr_umum', 'mandatory'].includes(f.payment?.mode) ? f.payment.mode : 'none',
                         title: String(f.payment?.title || 'Pembayaran Formulir').slice(0, 120),
                         description: String(f.payment?.description || '').slice(0, 400),
+                        fixedAmount: Math.max(0, Math.round(Number(f.payment?.fixedAmount) || 0)),
                         baseAmount: Math.max(0, Math.round(Number(f.payment?.baseAmount) || 0)),
                         adminFeeMode: ['auto', 'fixed', 'percent', 'none'].includes(f.payment?.adminFeeMode) ? f.payment.adminFeeMode : 'auto',
                         adminFeeValue: Math.max(0, Number(f.payment?.adminFeeValue) || 0),
@@ -3784,6 +3820,7 @@ ATURAN KETAT:
 
                 const slug = sanitizeSlugInput(payload.slug);
                 const answers = payload.answers && typeof payload.answers === 'object' ? payload.answers : {};
+                const quantities = payload.quantities && typeof payload.quantities === 'object' ? payload.quantities : {};
                 const responderEmail = String(payload.responderEmail || '').trim().toLowerCase().slice(0, 140);
                 const deviceFingerprint = String(payload.deviceKey || '').trim().slice(0, 80);
                 const paymentOrderId = String(payload.paymentOrderId || '').trim();
@@ -3822,11 +3859,17 @@ ATURAN KETAT:
                     }
                 }
 
-                // Cek pembayaran wajib
+                // Cek pembayaran wajib / item pembelian buku berharga
+                const serverOrder = computeFormOrderItemsServer(formObj, answers, quantities);
+                const isMandatoryMode = formObj.payment?.mode === 'mandatory';
+                const serverBaseAmount = isMandatoryMode ? Math.max(0, Math.round(Number(formObj.payment?.baseAmount) || 0)) : 0;
+                const serverPrincipal = serverBaseAmount + serverOrder.itemsTotal;
+                const requiresGateway = isMandatoryMode || serverOrder.itemsTotal > 0;
+
                 let paymentSummary = { mode: formObj.payment?.mode || 'none', status: 'none' };
-                if (formObj.payment?.mode === 'mandatory') {
+                if (requiresGateway && serverPrincipal > 0) {
                     if (!paymentOrderId) {
-                        return res.status(402).json({ error: 'Formulir ini mewajibkan penyelesaian pembayaran QRIS terlebih dahulu.' });
+                        return res.status(402).json({ error: 'Formulir/item pilihan ini mewajibkan penyelesaian pembayaran QRIS Gateway terlebih dahulu.' });
                     }
                     const pSnap = await fb.db.doc(`form_payments/${paymentOrderId}`).get();
                     if (!pSnap.exists) {
@@ -3837,11 +3880,17 @@ ATURAN KETAT:
                     if (st !== 'paid' && st !== 'paid_fallback') {
                         return res.status(402).json({ error: 'Pembayaran belum terkonfirmasi lunas. Silakan selesaikan pembayaran QRIS atau gunakan verifikasi fallback.' });
                     }
+                    const paidPrincipal = (Number(pData.baseAmount) || 0) + (Number(pData.itemsTotal) || 0);
+                    if (paidPrincipal > 0 && paidPrincipal < serverPrincipal) {
+                        return res.status(402).json({ error: 'Nominal invoice QRIS belum sesuai dengan jumlah item terbaru. Silakan buat ulang tagihan QRIS.' });
+                    }
                     paymentSummary = {
                         mode: 'mandatory',
                         orderId: paymentOrderId,
                         status: st,
-                        baseAmount: pData.baseAmount || formObj.payment.baseAmount || 0,
+                        baseAmount: pData.baseAmount ?? serverBaseAmount,
+                        itemsTotal: serverOrder.itemsTotal || pData.itemsTotal || 0,
+                        lineItems: serverOrder.lineItems.length ? serverOrder.lineItems : (pData.lineItems || []),
                         adminFee: pData.adminFee || 0,
                         uniqueCode: pData.uniqueCode || 0,
                         totalAmount: pData.amount || 0,
@@ -3850,6 +3899,7 @@ ATURAN KETAT:
                 } else if (formObj.payment?.mode === 'qr_umum') {
                     paymentSummary = {
                         mode: 'qr_umum',
+                        fixedAmount: Number(formObj.payment?.fixedAmount) || 0,
                         status: proofImage ? 'uploaded_optional' : 'optional_qr',
                         proofImage
                     };
@@ -3898,6 +3948,7 @@ ATURAN KETAT:
                     responderEmail,
                     deviceKey: deviceFingerprint,
                     answers,
+                    quantities,
                     payment: paymentSummary,
                     quizResult,
                     submittedAtMs: Date.now(),

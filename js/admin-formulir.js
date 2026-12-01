@@ -359,6 +359,7 @@ function createBlankForm(tpl = 'blank') {
             mode: 'none',
             title: 'Pembayaran Formulir',
             description: '',
+            fixedAmount: 0,
             baseAmount: 15000,
             adminFeeMode: 'auto',
             adminFeeValue: 0,
@@ -785,6 +786,9 @@ function syncHeaderAndSettingsInputs() {
 
     document.getElementById('cfgPayMode').value = f.payment?.mode || 'none';
     document.getElementById('cfgPayTitleUmum').value = f.payment?.title || 'Scan QRIS / QR Umum';
+    if (document.getElementById('cfgPayFixedAmountUmum')) {
+        document.getElementById('cfgPayFixedAmountUmum').value = Number(f.payment?.fixedAmount) || 0;
+    }
     document.getElementById('cfgUseGlobalQris').checked = f.payment?.useGlobalQris !== false;
     document.getElementById('cfgPayTitleMand').value = f.payment?.title || 'Pembayaran Formulir';
     document.getElementById('cfgPayBaseAmount').value = f.payment?.baseAmount || 15000;
@@ -835,6 +839,11 @@ function refreshPaymentPanelsAndPreviews() {
     const mode = document.getElementById('cfgPayMode').value;
     document.getElementById('panelPayQrUmum').classList.toggle('fm-hidden', mode !== 'qr_umum');
     document.getElementById('panelPayMandatory').classList.toggle('fm-hidden', mode !== 'mandatory');
+
+    const hasPricedItems = (activeForm.sections || []).some(sec =>
+        (sec.items || []).some(it => it.enablePricing && (it.options || []).some(o => Number(o.price) > 0))
+    );
+    document.getElementById('payItemizedDetectBanner')?.classList.toggle('fm-hidden', !hasPricedItems);
 
     const base = Number(document.getElementById('cfgPayBaseAmount').value) || 0;
     const fMode = document.getElementById('cfgPayFeeMode').value;
@@ -959,11 +968,29 @@ function renderItemCard(item, sec, iIdx, multiSec, sectionJumpOptionsHtml) {
 
         const canBranch = multiSec && (item.type === 'multiple_choice' || item.type === 'dropdown');
         bodyEditor = `
+            <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:8px; padding:6px 10px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; font-size:0.74rem;">
+                <label class="fm-switch-wrap">
+                    <input type="checkbox" data-item-check="enablePricing" data-sec-id="${sec.id}" data-item-id="${item.id}" ${item.enablePricing ? 'checked' : ''}>
+                    <span><i class="fa-solid fa-tag" style="color:#d97706;"></i> Harga Item / Buku (Otomatis QRIS Gateway)</span>
+                </label>
+                ${item.enablePricing ? `
+                    <label class="fm-switch-wrap">
+                        <input type="checkbox" data-item-check="enableQty" data-sec-id="${sec.id}" data-item-id="${item.id}" ${item.enableQty ? 'checked' : ''}>
+                        <span>Izinkan Qty (&gt;1)</span>
+                    </label>
+                ` : ''}
+            </div>
             <div class="fm-option-list">
                 ${opts.map((opt, oIdx) => `
-                    <div class="fm-option-row">
+                    <div class="fm-option-row" style="flex-wrap:wrap;">
                         <span class="fm-opt-marker">${markerIcon}</span>
-                        <input type="text" class="fm-input" data-opt-text="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${escHtml(opt.text)}" placeholder="Opsi ${oIdx + 1}">
+                        <input type="text" class="fm-input" data-opt-text="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${escHtml(opt.text)}" placeholder="Opsi ${oIdx + 1}" style="flex:1 1 150px; min-width:0;">
+                        ${item.enablePricing ? `
+                            <div style="display:flex; align-items:center; gap:4px; flex:0 0 128px;">
+                                <span style="font-size:0.72rem; font-weight:700; color:#92400e;">Rp</span>
+                                <input type="number" min="0" step="500" class="fm-input" data-opt-price="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${Number(opt.price) || 0}" placeholder="Harga" style="padding:6px 8px; font-size:0.8rem;">
+                            </div>
+                        ` : ''}
                         ${canBranch ? `
                             <select class="fm-select fm-opt-goto-select" data-opt-goto="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" title="Cabang bagian bila opsi ini dipilih">
                                 ${sectionJumpOptionsHtml(opt.goTo || 'next')}
@@ -1219,6 +1246,7 @@ function collectSettingsIntoActiveForm() {
     activeForm.payment.title = activeForm.payment.mode === 'mandatory'
         ? (document.getElementById('cfgPayTitleMand').value.trim() || 'Pembayaran Formulir')
         : (document.getElementById('cfgPayTitleUmum').value.trim() || 'Scan QRIS / QR Umum');
+    activeForm.payment.fixedAmount = Math.max(0, Math.round(Number(document.getElementById('cfgPayFixedAmountUmum')?.value) || 0));
     activeForm.payment.useGlobalQris = document.getElementById('cfgUseGlobalQris').checked;
     activeForm.payment.baseAmount = Math.max(0, Number(document.getElementById('cfgPayBaseAmount').value) || 0);
     activeForm.payment.adminFeeMode = document.getElementById('cfgPayFeeMode').value;
@@ -1373,7 +1401,7 @@ function renderResponsesSection() {
             <div class="fm-stat-val">${total}</div>
             <div class="fm-stat-lbl">Total Responden${maxRes > 0 ? ` (Maks ${maxRes})` : ''}</div>
         </div>
-        ${activeForm.payment?.mode === 'mandatory' ? `
+        ${(activeForm.payment?.mode === 'mandatory' || paidList.length > 0) ? `
             <div class="fm-stat-box">
                 <div class="fm-stat-val" style="color:#059669;">${paidList.length} Lunas</div>
                 <div class="fm-stat-lbl">Total Masuk: ${formatRp(totalRevenue)}</div>
@@ -1582,12 +1610,20 @@ function renderIndividualView() {
     const r = currentResponses[activeIndividualIdx];
     const qs = getAllQuestions(activeForm);
 
+    const payLineItemsHtml = (Array.isArray(r.payment?.lineItems) && r.payment.lineItems.length)
+        ? `<div style="margin-top:6px; padding:6px 8px; background:#ffffff; border-radius:8px; border:1px solid #e2e8f0;">
+               <div style="font-weight:700; color:#003366; margin-bottom:2px;">Rincian Item Dibeli:</div>
+               ${r.payment.lineItems.map(li => `<div>&bull; ${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}) = <b>${formatRp(li.lineTotal)}</b></div>`).join('')}
+           </div>`
+        : '';
+
     const payStatusHtml = r.payment && r.payment.mode === 'mandatory' ? `
         <div style="margin:10px 0; padding:10px 12px; border-radius:10px; background:${['paid','paid_fallback'].includes(String(r.payment.status).toLowerCase()) ? '#ecfdf5' : '#fffbeb'}; border:1px solid #cbd5e1; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-            <div style="font-size:0.78rem;">
-                <b>Pembayaran Wajib:</b> <code>${escHtml(r.payment.orderId || '-')}</code> &bull;
-                Total: <b>${formatRp(r.payment.totalAmount)}</b> (Asli ${formatRp(r.payment.baseAmount)} + Admin ${formatRp(r.payment.adminFee)}) &bull;
+            <div style="font-size:0.78rem; width:100%;">
+                <b>Pembayaran Gateway:</b> <code>${escHtml(r.payment.orderId || '-')}</code> &bull;
+                Total: <b>${formatRp(r.payment.totalAmount)}</b> (Pokok/Item ${formatRp((Number(r.payment.baseAmount) || 0) + (Number(r.payment.itemsTotal) || 0))} + Admin ${formatRp(r.payment.adminFee)}) &bull;
                 Status: <strong style="text-transform:uppercase;">${escHtml(r.payment.status)}</strong>
+                ${payLineItemsHtml}
                 ${r.payment.proofImage ? `<div style="margin-top:6px;"><img src="${r.payment.proofImage}" style="max-height:110px; border-radius:6px; border:1px solid #cbd5e1;"></div>` : ''}
             </div>
             ${!['paid','paid_fallback'].includes(String(r.payment.status).toLowerCase()) ? `
@@ -1681,9 +1717,13 @@ function exportResponsesExcel() {
             'Email': r.responderEmail || ''
         };
         if (activeForm.isQuiz) row['Skor Kuis'] = r.quizResult ? `${r.quizResult.earned}/${r.quizResult.total}` : '';
-        if (activeForm.payment?.mode === 'mandatory') {
+        if (activeForm.payment?.mode === 'mandatory' || currentResponses.some(x => x.payment?.mode === 'mandatory')) {
             row['Kode Invoice'] = r.payment?.orderId || '';
-            row['Harga Asli'] = r.payment?.baseAmount || 0;
+            row['Harga Dasar'] = r.payment?.baseAmount || 0;
+            row['Total Item / Buku'] = r.payment?.itemsTotal || 0;
+            row['Item Dibeli'] = Array.isArray(r.payment?.lineItems) && r.payment.lineItems.length
+                ? r.payment.lineItems.map(li => `${li.itemName} (${li.qty}x @${li.unitPrice})`).join('; ')
+                : '';
             row['Biaya Admin'] = r.payment?.adminFee || 0;
             row['Total Bayar'] = r.payment?.totalAmount || 0;
             row['Status Bayar'] = r.payment?.status || '';
@@ -1740,7 +1780,10 @@ function exportResponsesTxt() {
     currentResponses.forEach((r, idx) => {
         lines.push(`\n# Responden ${idx + 1} (${r.id}) | ${r.submittedAtWib || '-'} | ${r.responderEmail || '-'}`);
         if (r.payment?.mode === 'mandatory') {
-            lines.push(`  Pembayaran: ${r.payment.orderId} | ${formatRp(r.payment.totalAmount)} | ${r.payment.status}`);
+            const itemsTxt = Array.isArray(r.payment.lineItems) && r.payment.lineItems.length
+                ? ` | Item: ${r.payment.lineItems.map(li => `${li.itemName} (${li.qty}x)`).join(', ')}`
+                : '';
+            lines.push(`  Pembayaran: ${r.payment.orderId} | ${formatRp(r.payment.totalAmount)} | ${r.payment.status}${itemsTxt}`);
         }
         qs.forEach((q, qi) => {
             lines.push(`  ${qi + 1}. ${q.title}: ${formatAnswerCellText(r.answers?.[q.id]) || '-'}`);
@@ -2173,6 +2216,14 @@ function bindEvents() {
             const item = sec?.items.find(i => i.id === t.dataset.itemId);
             const opt = item?.options?.find(o => o.id === t.dataset.optText);
             if (opt) opt.text = t.value;
+        } else if (t.dataset.optPrice) {
+            const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+            const item = sec?.items.find(i => i.id === t.dataset.itemId);
+            const opt = item?.options?.find(o => o.id === t.dataset.optPrice);
+            if (opt) {
+                opt.price = Math.max(0, Math.round(Number(t.value) || 0));
+                refreshPaymentPanelsAndPreviews();
+            }
         } else if (t.dataset.gridList) {
             const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
             const item = sec?.items.find(i => i.id === t.dataset.itemId);
@@ -2203,7 +2254,13 @@ function bindEvents() {
         } else if (t.dataset.itemCheck) {
             const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
             const item = sec?.items.find(i => i.id === t.dataset.itemId);
-            if (item) item[t.dataset.itemCheck] = t.checked;
+            if (item) {
+                item[t.dataset.itemCheck] = t.checked;
+                if (t.dataset.itemCheck === 'enablePricing' || t.dataset.itemCheck === 'enableQty') {
+                    renderSectionsBuilder();
+                    refreshPaymentPanelsAndPreviews();
+                }
+            }
         } else if (t.dataset.optGoto) {
             const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
             const item = sec?.items.find(i => i.id === t.dataset.itemId);
