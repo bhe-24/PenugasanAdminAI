@@ -461,36 +461,50 @@ function buildFallbackQrisString(orderId, totalAmount) {
   return `00020101021226670016ID.CO.QRIS.WWW01189360099800000000000215CA${Date.now().toString().slice(-8)}52045812530336054${amtStr.length.toString().padStart(2, '0')}${amtStr}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG61055625262190115${cleanId}6304ABCD`;
 }
 
-/* ===== action: create-form (Pembayaran Wajib Formulir: Harga Asli + Biaya Admin + Callback + Fallback) ===== */
-async function handleCreateFormPayment(req, res, raw) {
+async function getStaticMerchantQrFallback(formQrisImage = null) {
+  if (formQrisImage) return formQrisImage;
+  if (db) {
+    try {
+      const qSnap = await db.doc('settings/qris').get();
+      if (qSnap.exists && qSnap.data()?.image) return qSnap.data().image;
+    } catch (_) {}
+  }
+  try {
+    const r = await fetch('https://firestore.googleapis.com/v1/projects/mading-cf676/databases/(default)/documents/settings/qris', {
+      signal: AbortSignal.timeout(4000)
+    });
+    if (r.ok) {
+      const j = await r.json();
+      if (j?.fields?.image?.stringValue) return j.fields.image.stringValue;
+    }
+  } catch (_) {}
+  return null;
+}
+
+/* ===== action: create-form & create-form-open (KasKuy Gateway persis payment.html + fallback QRIS merchant resmi) ===== */
+async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
   const body = JSON.parse(raw || '{}');
   const slug = String(body.slug || '').trim().toLowerCase();
   let formTitle = String(body.formTitle || 'Pembayaran Formulir Cendekia');
   let baseAmount = Math.max(1000, Math.round(Number(body.baseAmount) || 0));
-  let adminFeeMode = body.adminFeeMode || 'auto';
-  let adminFeeValue = Number(body.adminFeeValue) || 0;
-  let fallbackStaticQrImage = null;
+  let adminFeeMode = isOpenAmount ? 'none' : (body.adminFeeMode || 'auto');
+  let adminFeeValue = isOpenAmount ? 0 : (Number(body.adminFeeValue) || 0);
+  let formCustomQr = null;
 
-  // Prioritaskan nominal otoritatif dari Firestore formulir jika tersambung
+  // Prioritaskan nominal otoritatif dari Firestore formulir untuk mode mandatory
   if (db && slug) {
     try {
       const fSnap = await db.doc('forms/' + slug).get();
       if (fSnap.exists) {
         const fData = fSnap.data() || {};
         formTitle = fData.title || formTitle;
-        if (fData.payment && Number(fData.payment.baseAmount) > 0) {
+        if (!isOpenAmount && fData.payment && Number(fData.payment.baseAmount) > 0) {
           baseAmount = Math.max(1000, Math.round(Number(fData.payment.baseAmount)));
           adminFeeMode = fData.payment.adminFeeMode || 'auto';
           adminFeeValue = Number(fData.payment.adminFeeValue) || 0;
         }
         if (fData.payment && fData.payment.qrImage) {
-          fallbackStaticQrImage = fData.payment.qrImage;
-        }
-      }
-      if (!fallbackStaticQrImage) {
-        const qSnap = await db.doc('settings/qris').get();
-        if (qSnap.exists && qSnap.data()?.image) {
-          fallbackStaticQrImage = qSnap.data().image;
+          formCustomQr = fData.payment.qrImage;
         }
       }
     } catch (e) {
@@ -498,11 +512,13 @@ async function handleCreateFormPayment(req, res, raw) {
     }
   }
 
+  const fallbackStaticQrImage = await getStaticMerchantQrFallback(formCustomQr);
   const adminFee = calculateFormAdminFee(baseAmount, adminFeeMode, adminFeeValue);
   const subtotal = baseAmount + adminFee;
   const orderId = body.orderId || `FRM-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 899)}`;
   const responderName = String(body.responderName || 'Responden Formulir').slice(0, 80);
   const responderEmail = String(body.responderEmail || '').slice(0, 120);
+  const cleanDesc = formTitle.replace(/[^a-zA-Z0-9 .,:()/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48) || 'Pembayaran Formulir';
 
   let inv;
   let uniqueCode = 0;
@@ -510,30 +526,26 @@ async function handleCreateFormPayment(req, res, raw) {
 
   if (process.env.KASKUY_API_KEY) {
     try {
-      inv = await gwCreate({ orderId, amount: subtotal, description: `Formulir: ${formTitle.slice(0, 50)}` });
+      inv = await gwCreate({ orderId, amount: subtotal, description: cleanDesc });
       uniqueCode = Math.max(0, Number(inv.amount) - subtotal);
     } catch (gwErr) {
-      console.warn('Gateway form payment failed, activating system fallback:', gwErr.message);
-      mode = 'fallback_sim';
-      uniqueCode = Math.floor(100 + Math.random() * 899);
-      const totalAmount = subtotal + uniqueCode;
+      console.warn('Gateway form payment failed, falling back to verified merchant QRIS image:', gwErr.message);
+      mode = 'fallback_static';
       inv = {
         gatewayId: 'SIM-FRM-' + Date.now(),
-        qrString: buildFallbackQrisString(orderId, totalAmount),
-        qrImage: null,
-        amount: totalAmount,
+        qrString: null,
+        qrImage: fallbackStaticQrImage || null,
+        amount: subtotal,
         expiresAtMs: Date.now() + 20 * 60 * 1000
       };
     }
   } else {
-    mode = 'fallback_sim';
-    uniqueCode = Math.floor(100 + Math.random() * 899);
-    const totalAmount = subtotal + uniqueCode;
+    mode = 'fallback_static';
     inv = {
       gatewayId: 'SIM-FRM-' + Date.now(),
-      qrString: buildFallbackQrisString(orderId, totalAmount),
-      qrImage: null,
-      amount: totalAmount,
+      qrString: null,
+      qrImage: fallbackStaticQrImage || null,
+      amount: subtotal,
       expiresAtMs: Date.now() + 20 * 60 * 1000
     };
   }
@@ -895,7 +907,8 @@ export default async function handler(req, res) {
     if (action === 'create-checkout') return await handleCreateCheckout(req, res, raw);
     if (action === 'check-checkout') return await handleCheckCheckout(req, res, raw);
     if (action === 'cancel-checkout') return await handleCancelCheckout(req, res, raw);
-    if (action === 'create-form') return await handleCreateFormPayment(req, res, raw);
+    if (action === 'create-form') return await handleCreateFormPayment(req, res, raw, false);
+    if (action === 'create-form-open') return await handleCreateFormPayment(req, res, raw, true);
     if (action === 'check-form') return await handleCheckFormPayment(req, res, raw);
     if (action === 'fallback-form') return await handleFallbackFormPayment(req, res, raw);
     if (action === 'webhook') return await handleWebhook(req, res, raw);

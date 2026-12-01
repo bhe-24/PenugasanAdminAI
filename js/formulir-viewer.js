@@ -32,6 +32,72 @@ function formatRp(num) {
     return 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
 }
 
+function extractSuggestedNominal(text) {
+    const m = String(text || '').match(/(?:rp\.?\s*)([0-9][0-9.,]*)/i);
+    if (!m) return 0;
+    const raw = m[1].replace(/,\d{1,2}$/, '').replace(/[.,]/g, '');
+    const val = parseInt(raw, 10) || 0;
+    return val >= 1000 ? val : 0;
+}
+
+function downloadQrCanvasOrImg(containerOrImg, filename, amountLabel, titleLabel) {
+    const img = containerOrImg?.tagName === 'IMG' ? containerOrImg : containerOrImg?.querySelector('img');
+    const srcCanvas = containerOrImg?.querySelector('canvas');
+    const sourceEl = img || srcCanvas;
+    if (!sourceEl) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 600;
+    canvas.height = 760;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#003366';
+    ctx.fillRect(0, 0, canvas.width, 130);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 32px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('CENDEKIA AKSARA', canvas.width / 2, 62);
+    ctx.font = '18px sans-serif';
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText(String(titleLabel || 'Pembayaran QRIS Resmi').slice(0, 42), canvas.width / 2, 98);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(45, 160, 510, 540);
+    ctx.fillStyle = '#003366';
+    ctx.font = 'bold 30px sans-serif';
+    ctx.fillText(String(amountLabel || 'SCAN QRIS RESMI'), canvas.width / 2, 225);
+
+    const drawSource = (el) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(110, 255, 380, 380);
+        ctx.drawImage(el, 125, 270, 350, 350);
+        ctx.fillStyle = '#475569';
+        ctx.font = '16px sans-serif';
+        ctx.fillText('Pindai via e-wallet atau mobile banking berstandar QRIS', canvas.width / 2, 670);
+        const link = document.createElement('a');
+        link.download = filename || `QRIS-Cendekia-${Date.now()}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+    };
+
+    if (sourceEl.tagName === 'CANVAS') {
+        drawSource(sourceEl);
+    } else {
+        const tmp = new Image();
+        tmp.crossOrigin = 'anonymous';
+        tmp.onload = () => drawSource(tmp);
+        tmp.onerror = () => {
+            const link = document.createElement('a');
+            link.href = sourceEl.src;
+            link.download = filename || `QRIS-Cendekia-${Date.now()}.png`;
+            link.target = '_blank';
+            link.click();
+        };
+        tmp.src = sourceEl.src;
+    }
+}
+
 function getDeviceKey() {
     let key = localStorage.getItem('cendekia_form_device_key');
     if (!key) {
@@ -224,17 +290,44 @@ function renderCurrentFormSection() {
     // Kotak QR Umum langsung muncul di akhir bila mode === 'qr_umum'
     let qrUmumHtml = '';
     if (isLastSec && formDoc.payment?.mode === 'qr_umum') {
+        const suggestedNominal = extractSuggestedNominal(formDoc.payment.title) || extractSuggestedNominal(formDoc.payment.description) || 10000;
         qrUmumHtml = `
             <div class="fm-paper-card" style="border-top:5px solid #d97706;">
-                <h3 style="margin:0 0 6px; font-size:1rem;"><i class="fa-solid fa-qrcode" style="color:#d97706;"></i> ${escHtml(formDoc.payment.title || 'Scan QR Umum')}</h3>
-                <p style="margin:0 0 12px; font-size:0.8rem; color:#64748b;">
-                    Silakan pindai QR di bawah ini sesuai nominal sukarela/bebas Anda (tanpa kewajiban total otomatis). Anda dapat langsung melanjutkan pengiriman formulir.
-                </p>
-                <div style="text-align:center; padding:14px; background:#f8fafc; border-radius:14px; border:1px solid #e2e8f0;">
-                    ${formDoc.payment.qrImage
-                        ? `<img src="${formDoc.payment.qrImage}" alt="QRIS Umum" style="max-width:220px; width:100%; border-radius:10px; border:1px solid #cbd5e1;">`
-                        : `<div id="viewerQrUmumCanvasWrap" style="display:inline-block;"></div>`}
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+                    <h3 style="margin:0; font-size:1rem;"><i class="fa-solid fa-qrcode" style="color:#d97706;"></i> ${escHtml(formDoc.payment.title || 'Scan QRIS Pembayaran')}</h3>
+                    <span class="fm-badge fm-badge-paid"><i class="fa-solid fa-shield-halved"></i> QRIS Resmi</span>
                 </div>
+                <p style="margin:0 0 12px; font-size:0.8rem; color:#64748b;">
+                    Pindai langsung dengan mobile banking atau e-wallet (BCA, Mandiri, BRI, BNI, GoPay, OVO, DANA, ShopeePay).
+                </p>
+                <div id="viewerQrUmumBox" style="text-align:center; padding:14px; background:#f8fafc; border-radius:14px; border:1px solid #e2e8f0;">
+                    ${formDoc.payment.qrImage
+                        ? `<div style="display:inline-block; padding:14px; background:#ffffff; border-radius:14px; border:1.5px solid #cbd5e1;">
+                               <img id="viewerQrUmumImg" src="${formDoc.payment.qrImage}" alt="QRIS Resmi Cendekia" style="max-width:220px; width:100%; display:block; border-radius:6px;">
+                           </div>
+                           <div style="margin-top:10px;">
+                               <button type="button" id="btnDownloadQrUmum" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-download"></i> Unduh Gambar QRIS</button>
+                           </div>`
+                        : `<div id="viewerQrUmumLoading" style="padding:18px; color:#64748b; font-size:0.82rem;">
+                               <i class="fa-solid fa-circle-notch fa-spin" style="color:#003366;"></i> Memuat QRIS resmi Cendekia Aksara...
+                           </div>`}
+                </div>
+
+                <div style="margin-top:12px; padding:10px 12px; background:#f8fafc; border-radius:12px; border:1px solid #e2e8f0;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                        <span style="font-size:0.78rem; font-weight:700; color:#003366;"><i class="fa-solid fa-bolt" style="color:#d97706;"></i> Butuh QRIS Nominal Otomatis (KasKuy)?</span>
+                        <button type="button" id="btnToggleOpenKaskuy" class="fm-btn fm-btn-outline fm-btn-sm">Buat QRIS Gateway</button>
+                    </div>
+                    <div id="openKaskuyPanel" class="fm-hidden" style="margin-top:10px; border-top:1px dashed #cbd5e1; padding-top:10px;">
+                        <label class="fm-field-label" style="font-size:0.76rem;">Nominal Pembayaran (Rp, min. Rp 1.000)</label>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                            <input type="number" id="inputOpenKaskuyNominal" class="fm-input" min="1000" step="500" value="${suggestedNominal}" style="flex:1 1 130px; min-width:0;">
+                            <button type="button" id="btnGenerateOpenKaskuy" class="fm-btn fm-btn-primary fm-btn-sm" style="white-space:nowrap;">Tampilkan QRIS</button>
+                        </div>
+                        <div id="openKaskuyResultBox" style="margin-top:10px;"></div>
+                    </div>
+                </div>
+
                 <div style="margin-top:12px;">
                     <label class="fm-field-label">Unggah Bukti Scan / Transfer (Opsional — Base64)</label>
                     <label class="fm-btn fm-btn-outline fm-btn-sm fm-file-pick-label" style="cursor:pointer;">
@@ -320,20 +413,154 @@ function renderCurrentFormSection() {
         </div>
     `;
 
-    if (isLastSec && formDoc.payment?.mode === 'qr_umum' && !formDoc.payment.qrImage) {
-        const el = document.getElementById('viewerQrUmumCanvasWrap');
-        if (el && typeof QRCode !== 'undefined') {
-            new QRCode(el, {
-                text: `CENDEKIA-QR-UMUM:${window.location.href}`,
-                width: 190,
-                height: 190,
-                colorDark: '#003366',
-                colorLight: '#ffffff'
-            });
-        }
+    if (isLastSec && formDoc.payment?.mode === 'qr_umum') {
+        initQrUmumSection();
     }
 
     bindViewerSectionEvents(sec, items);
+}
+
+async function initQrUmumSection() {
+    const box = document.getElementById('viewerQrUmumBox');
+    const slugSlug = `qris-${formDoc.slug || 'cendekia'}.png`;
+
+    const bindDownload = () => {
+        document.getElementById('btnDownloadQrUmum')?.addEventListener('click', () => {
+            const target = document.getElementById('viewerQrUmumImg') || box;
+            downloadQrCanvasOrImg(target, slugSlug, formDoc.payment?.title || 'QRIS Cendekia', formDoc.title);
+        });
+    };
+
+    if (formDoc.payment?.qrImage) {
+        bindDownload();
+    } else if (box) {
+        let fetchedImg = '';
+        if (formDoc.payment?.useGlobalQris !== false) {
+            try {
+                const r = await fetch('/api/central', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'form-global-qris' })
+                });
+                const j = await r.json().catch(() => null);
+                if (j?.qrImage) fetchedImg = j.qrImage;
+            } catch (_) {}
+            if (!fetchedImg) {
+                try {
+                    const qSnap = await getDoc(doc(db, 'settings', 'qris'));
+                    if (qSnap.exists() && qSnap.data()?.image) fetchedImg = qSnap.data().image;
+                } catch (_) {}
+            }
+        }
+        if (fetchedImg) {
+            formDoc.payment.qrImage = fetchedImg;
+            box.innerHTML = `
+                <div style="display:inline-block; padding:14px; background:#ffffff; border-radius:14px; border:1.5px solid #cbd5e1;">
+                    <img id="viewerQrUmumImg" src="${fetchedImg}" alt="QRIS Resmi Cendekia" style="max-width:220px; width:100%; display:block; border-radius:6px;">
+                </div>
+                <div style="margin-top:10px;">
+                    <button type="button" id="btnDownloadQrUmum" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-download"></i> Unduh Gambar QRIS</button>
+                </div>`;
+            bindDownload();
+        } else {
+            box.innerHTML = `
+                <div style="padding:12px; color:#9a3412; background:#fff7ed; border:1px solid #fdba74; border-radius:10px; font-size:0.8rem;">
+                    <strong><i class="fa-solid fa-circle-info"></i> Gunakan QRIS Otomatis KasKuy di bawah</strong><br>
+                    Gambar QRIS statis belum diunggah admin. Klik <b>Tampilkan QRIS</b> pada panel di bawah untuk membuat QRIS resmi berstandar nasional sesuai nominal Anda.
+                </div>`;
+            document.getElementById('openKaskuyPanel')?.classList.remove('fm-hidden');
+        }
+    }
+
+    document.getElementById('btnToggleOpenKaskuy')?.addEventListener('click', () => {
+        document.getElementById('openKaskuyPanel')?.classList.toggle('fm-hidden');
+    });
+
+    document.getElementById('btnGenerateOpenKaskuy')?.addEventListener('click', async () => {
+        const nom = Math.max(1000, Math.round(Number(document.getElementById('inputOpenKaskuyNominal')?.value) || 0));
+        const resBox = document.getElementById('openKaskuyResultBox');
+        const btnGen = document.getElementById('btnGenerateOpenKaskuy');
+        if (!resBox || !btnGen) return;
+        btnGen.disabled = true;
+        btnGen.textContent = 'Membuat QRIS...';
+        try {
+            const firstTextAns = Object.values(answersState).find(v => typeof v === 'string' && v.trim() && !v.startsWith('data:'));
+            const r = await fetch('/api/qris?action=create-form-open', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    slug: formDoc.slug,
+                    formTitle: formDoc.payment?.title || formDoc.title,
+                    baseAmount: nom,
+                    responderName: firstTextAns || emailState || 'Responden',
+                    responderEmail: emailState || ''
+                })
+            });
+            const inv = await r.json();
+            if (!r.ok || !inv.ok) throw new Error(inv.error || 'Gagal terhubung ke gateway KasKuy.');
+            paymentOrderState = { ...inv, paid: false };
+            renderKasKuyVisualInto(resBox, inv, formDoc.title);
+        } catch (err) {
+            resBox.innerHTML = `<div style="color:#b91c1c; font-size:0.8rem;">${escHtml(err.message)}</div>`;
+        } finally {
+            btnGen.disabled = false;
+            btnGen.textContent = 'Tampilkan QRIS';
+        }
+    });
+}
+
+function renderKasKuyVisualInto(targetEl, inv, subtitle) {
+    if (!targetEl) return;
+    if (!inv.qrImage && !inv.qrString) {
+        if (inv.fallbackStaticQrImage) {
+            targetEl.innerHTML = `
+                <div style="text-align:center; background:#ffffff; padding:14px; border-radius:12px; border:1.5px solid #cbd5e1;">
+                    <img src="${inv.fallbackStaticQrImage}" alt="QRIS Merchant Cendekia" style="max-width:210px; width:100%; display:block; margin:0 auto;">
+                    <div style="font-size:0.74rem; color:#475569; margin-top:8px;">Pindai QRIS Merchant Cendekia di atas dan transfer tepat <b>${formatRp(inv.totalAmount)}</b>.</div>
+                </div>`;
+        } else {
+            targetEl.innerHTML = `<div style="padding:12px; background:#fee2e2; color:#991b1b; border-radius:10px; font-size:0.8rem;">Gateway QRIS tidak tersedia saat ini.</div>`;
+        }
+        return;
+    }
+
+    targetEl.innerHTML = `
+        <div style="text-align:center; background:#ffffff; padding:14px; border-radius:14px; border:2px solid #003366;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1.5px solid #e2e8f0; padding-bottom:8px; margin-bottom:10px; font-size:0.72rem;">
+                <strong style="color:#e11d48; font-size:0.95rem;"><i class="fa-solid fa-qrcode"></i> QRIS</strong>
+                <span style="color:#475569; font-weight:600;"><i class="fa-solid fa-shield-halved" style="color:#003366;"></i> KasKuy Standar Nasional</span>
+            </div>
+            <div style="font-size:1.2rem; font-weight:800; color:#003366; margin-bottom:8px;">${formatRp(inv.totalAmount)}</div>
+            <div id="kaskuyQrCanvasBox-${escHtml(inv.orderId)}" style="display:inline-block; padding:12px; background:#ffffff; border-radius:12px; border:1px solid #e2e8f0;">
+                ${(typeof QRCode !== 'undefined' && inv.qrString)
+                    ? ''
+                    : (inv.qrImage ? `<img src="${inv.qrImage}" alt="QRIS KasKuy" style="width:210px; height:210px; display:block; margin:0 auto;">` : '')}
+            </div>
+            <div style="margin-top:10px; display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btnDlKaskuy-${escHtml(inv.orderId)}" class="fm-btn fm-btn-outline fm-btn-sm">
+                    <i class="fa-solid fa-download"></i> Unduh Poster QRIS
+                </button>
+            </div>
+        </div>
+    `;
+
+    const qrBox = document.getElementById(`kaskuyQrCanvasBox-${inv.orderId}`);
+    const drawQrFromString = () => {
+        if (inv.qrString && qrBox && typeof QRCode !== 'undefined') {
+            qrBox.innerHTML = '';
+            new QRCode(qrBox, { text: inv.qrString, width: 210, height: 210, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M });
+        }
+    };
+    if (inv.qrString && typeof QRCode !== 'undefined') {
+        drawQrFromString();
+    } else {
+        const imgEl = qrBox?.querySelector('img');
+        if (imgEl) imgEl.onerror = drawQrFromString;
+    }
+
+    document.getElementById(`btnDlKaskuy-${inv.orderId}`)?.addEventListener('click', () => {
+        downloadQrCanvasOrImg(qrBox, `QRIS-${inv.orderId}.png`, formatRp(inv.totalAmount), subtitle || formDoc.title);
+    });
 }
 
 function renderQuestionForRespondent(item) {
@@ -714,19 +941,9 @@ async function openMandatoryPaymentPanel() {
                     </div>
                 </div>
 
-                <div style="text-align:center; background:#ffffff; padding:16px; border-radius:14px; border:2px solid #003366; margin-bottom:12px;">
-                    ${inv.qrImage
-                        ? `<img src="${inv.qrImage}" style="width:200px; height:200px; display:block; margin:0 auto;" alt="QRIS">`
-                        : `<div id="viewerMandatoryQrBox" style="display:inline-block;"></div>`}
-                    ${inv.mode === 'fallback_sim' && inv.fallbackStaticQrImage ? `
-                        <div style="margin-top:8px; font-size:0.74rem; color:#64748b;">
-                            Atau pindai QRIS Merchant Cendekia:<br>
-                            <img src="${inv.fallbackStaticQrImage}" style="max-width:160px; margin-top:4px; border-radius:8px; border:1px solid #cbd5e1;">
-                        </div>
-                    ` : ''}
-                    <div style="font-size:0.74rem; color:#0284c7; font-weight:700; margin-top:8px;">
-                        <i class="fa-solid fa-rotate fa-spin"></i> Menunggu callback pembayaran otomatis tiap 8 detik...
-                    </div>
+                <div id="viewerMandatoryQrCardWrap" style="margin-bottom:12px;"></div>
+                <div style="font-size:0.74rem; color:#0284c7; font-weight:700; margin-bottom:12px; text-align:center;">
+                    <i class="fa-solid fa-rotate fa-spin"></i> Menunggu callback pembayaran KasKuy otomatis tiap 8 detik...
                 </div>
 
                 <div style="display:flex; flex-direction:column; gap:8px;">
@@ -736,7 +953,7 @@ async function openMandatoryPaymentPanel() {
                     ${formDoc.payment.allowFallbackManual !== false ? `
                         <div style="padding:10px; background:#fff; border-radius:10px; border:1px dashed #cbd5e1;">
                             <div style="font-size:0.74rem; font-weight:700; color:#475569; margin-bottom:6px;">
-                                <i class="fa-solid fa-shield"></i> Sistem Fallback Pembayaran (jika callback tertunda / mode simulasi):
+                                <i class="fa-solid fa-shield"></i> Sistem Fallback Pembayaran (jika callback tertunda / verifikasi manual):
                             </div>
                             <label class="fm-btn fm-btn-outline fm-btn-sm fm-file-pick-label" style="cursor:pointer; margin-bottom:8px;">
                                 <i class="fa-solid fa-image"></i>
@@ -752,14 +969,7 @@ async function openMandatoryPaymentPanel() {
             </div>
         `;
 
-        if (!inv.qrImage && typeof QRCode !== 'undefined') {
-            new QRCode(document.getElementById('viewerMandatoryQrBox'), {
-                text: inv.qrString,
-                width: 200,
-                height: 200,
-                correctLevel: QRCode.CorrectLevel.M
-            });
-        }
+        renderKasKuyVisualInto(document.getElementById('viewerMandatoryQrCardWrap'), inv, formDoc.title);
 
         document.getElementById('btnCopyFormNominal')?.addEventListener('click', async () => {
             try { await navigator.clipboard.writeText(String(inv.totalAmount)); } catch (_) {}

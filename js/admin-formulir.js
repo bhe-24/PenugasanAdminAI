@@ -699,6 +699,56 @@ function openEditor(formData, initialSubtab = 'questions') {
     switchEditorSubtab(initialSubtab);
 }
 
+let cachedGlobalQrisImg = null;
+async function refreshAdminGlobalQrisPreview() {
+    const qrPrevWrap = document.getElementById('cfgPayQrPreviewWrap');
+    const qrPrevImg = document.getElementById('cfgPayQrPreviewImg');
+    const qrPrevSrc = document.getElementById('cfgPayQrPreviewSource');
+    if (!qrPrevWrap || !qrPrevImg) return;
+
+    if (activeForm?.payment?.qrImage) {
+        qrPrevImg.src = activeForm.payment.qrImage;
+        if (qrPrevSrc) qrPrevSrc.textContent = 'Aktif: Gambar QR Khusus Formulir Ini';
+        qrPrevWrap.classList.remove('fm-hidden');
+        return;
+    }
+
+    const useGlobal = document.getElementById('cfgUseGlobalQris')?.checked !== false;
+    if (!useGlobal) {
+        qrPrevImg.src = '';
+        if (qrPrevSrc) qrPrevSrc.textContent = '';
+        qrPrevWrap.classList.add('fm-hidden');
+        return;
+    }
+
+    if (cachedGlobalQrisImg === null) {
+        cachedGlobalQrisImg = '';
+        try {
+            const res = await callCentralApi('form-global-qris', {});
+            if (res?.qrImage) cachedGlobalQrisImg = res.qrImage;
+        } catch (_) {}
+        if (!cachedGlobalQrisImg) {
+            try {
+                const qSnap = await getDoc(doc(db, 'settings', 'qris'));
+                if (qSnap.exists() && qSnap.data()?.image) cachedGlobalQrisImg = qSnap.data().image;
+            } catch (_) {}
+        }
+    }
+
+    if (cachedGlobalQrisImg) {
+        qrPrevImg.src = cachedGlobalQrisImg;
+        if (qrPrevSrc) qrPrevSrc.textContent = 'Aktif: QRIS Resmi Halaman Pembayaran (settings/qris)';
+        qrPrevWrap.classList.remove('fm-hidden');
+    } else {
+        qrPrevImg.src = '';
+        if (qrPrevSrc) {
+            qrPrevSrc.textContent = 'Info: QRIS global belum diunggah — responden akan memakai QRIS Otomatis KasKuy.';
+            qrPrevSrc.style.color = '#9a3412';
+        }
+        qrPrevWrap.classList.remove('fm-hidden');
+    }
+}
+
 function syncHeaderAndSettingsInputs() {
     const f = activeForm;
     document.getElementById('editorTopTitle').textContent = f.title || 'Formulir Baru';
@@ -766,6 +816,7 @@ function syncHeaderAndSettingsInputs() {
     document.getElementById('cfgReleaseScore').checked = f.releaseScoreImmediately !== false;
 
     refreshPaymentPanelsAndPreviews();
+    refreshAdminGlobalQrisPreview();
     updateSizeEstimate();
 }
 
@@ -2233,6 +2284,8 @@ function bindEvents() {
         activeForm.payment.qrImage = await compressImageToBase64(file, 720, 160000);
         syncHeaderAndSettingsInputs();
     });
+    document.getElementById('cfgUseGlobalQris')?.addEventListener('change', refreshAdminGlobalQrisPreview);
+    document.getElementById('cfgPayMode')?.addEventListener('change', refreshAdminGlobalQrisPreview);
     document.getElementById('btnClearPayQrImage').addEventListener('click', () => {
         if (activeForm.payment) activeForm.payment.qrImage = '';
         syncHeaderAndSettingsInputs();

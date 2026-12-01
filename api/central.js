@@ -436,6 +436,30 @@ async function fetchFormDocRest(collectionPath, docId) {
     }
 }
 
+async function resolveGlobalQrisImage(fb) {
+    try {
+        if (fb) {
+            const qSnap = await fb.db.doc('settings/qris').get();
+            if (qSnap.exists && qSnap.data()?.image) {
+                return qSnap.data().image;
+            }
+        }
+    } catch (_) {}
+    try {
+        const rQris = await fetchFormDocRest('settings', 'qris');
+        if (rQris?.image) return rQris.image;
+    } catch (_) {}
+    return '';
+}
+
+async function enrichFormPaymentQrIfNeeded(fb, formObj) {
+    if (formObj?.payment?.mode === 'qr_umum' && !formObj.payment.qrImage && formObj.payment.useGlobalQris !== false) {
+        const img = await resolveGlobalQrisImage(fb);
+        if (img) formObj.payment.qrImage = img;
+    }
+    return formObj;
+}
+
 async function getFormBySlugServer(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     if (!clean) return null;
@@ -3742,17 +3766,7 @@ ATURAN KETAT:
                 const lc = computeFormLifecycle(formObj);
 
                 // Jika mode QR Umum memakai QRIS global dari settings/qris
-                if (formObj.payment?.mode === 'qr_umum' && !formObj.payment.qrImage && formObj.payment.useGlobalQris !== false) {
-                    try {
-                        const qSnap = fb ? await fb.db.doc('settings/qris').get() : null;
-                        if (qSnap && qSnap.exists && qSnap.data()?.image) {
-                            formObj.payment.qrImage = qSnap.data().image;
-                        } else {
-                            const rQris = await fetchFormDocRest('settings', 'qris');
-                            if (rQris?.image) formObj.payment.qrImage = rQris.image;
-                        }
-                    } catch (_) {}
-                }
+                await enrichFormPaymentQrIfNeeded(fb, formObj);
 
                 return res.status(200).json({
                     ok: true,
@@ -3950,6 +3964,13 @@ ATURAN KETAT:
                 return res.redirect(302, 'https://i.imgur.com/5Srjyo4.png');
             }
 
+            case 'form-global-qris': {
+                const fb = initFormFirebase();
+                const qrImage = await resolveGlobalQrisImage(fb);
+                res.setHeader('Cache-Control', 'public, max-age=120');
+                return res.status(200).json({ ok: true, qrImage: qrImage || '' });
+            }
+
             // ---------------------------------------------------------
             // [FORM 10] SSR FORM VIEWER + WHATSAPP DYNAMIC OPEN GRAPH META
             // ---------------------------------------------------------
@@ -3963,6 +3984,7 @@ ATURAN KETAT:
                 if (slug && slug !== '__index__') {
                     formObj = await getFormBySlugServer(slug);
                     if (formObj && fb) formObj = await syncAutoCloseIfNeeded(fb, formObj);
+                    if (formObj) formObj = await enrichFormPaymentQrIfNeeded(fb, formObj);
                 }
 
                 const pageTitle = formObj
