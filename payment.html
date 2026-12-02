@@ -187,21 +187,25 @@
         <div class="modal-box">
             <button class="close-modal" onclick="closeAllModals()" aria-label="Tutup">&times;</button>
             <h3 class="modal-h3">Scan QRIS</h3>
-            <p id="qris-title" style="font-size:0.85rem; color:#64748b; margin-bottom:5px;">-</p>
-            <p id="qris-amount" style="font-size:1.5rem; font-weight:800; color:#1e293b; margin:0 0 15px 0;">Rp -</p>
+            <p id="qris-title" style="font-size:0.85rem; color:#64748b; margin-bottom:4px;">-</p>
+            <p id="qris-orderid" style="font-size:0.72rem; color:#64748b; font-family:monospace; margin:0 0 4px 0;"></p>
+            <p id="qris-amount" style="font-size:1.5rem; font-weight:800; color:#1e293b; margin:0 0 12px 0;">Rp -</p>
 
             <!-- QR dibuat otomatis oleh gateway lewat /api/qris?action=create -->
             <div id="qris-box" style="display:flex; justify-content:center; margin-bottom:10px;"></div>
-            <p id="qris-timer" style="font-size:0.85rem; font-weight:700; color:#b45309; margin:0 0 15px;"></p>
+            <p id="qris-timer" style="font-size:0.85rem; font-weight:700; color:#b45309; margin:0 0 10px;"></p>
+            <div id="qris-lock-note" style="font-size:0.74rem; color:#1e3a8a; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:8px 10px; margin-bottom:12px; line-height:1.4;">
+                Nominal &amp; kode unik QRIS ini <b>dikunci 15 menit</b> (tetap sama meski halaman dimuat ulang) hingga dibayar atau kedaluwarsa.
+            </div>
 
-            <p class="modal-p" style="font-size:0.85rem; margin-bottom: 15px; font-weight: 600; color: #d97706;">
-                Transfer TEPAT sesuai nominal di atas.<br>Verifikasi otomatis dalam 1 menit.
+            <p class="modal-p" style="font-size:0.84rem; margin-bottom: 12px; font-weight: 600; color: #d97706;">
+                Transfer TEPAT sesuai nominal di atas.<br>Verifikasi otomatis oleh Gateway KasKuy.
             </p>
-            <button class="btn-action btn-waiting" style="cursor: default; opacity: 0.7; margin-bottom:10px;">
-                <i class="fa-solid fa-hourglass-half"></i> Sistem Mengecek Otomatis
+            <button type="button" id="btn-check-qris" onclick="checkActivePaymentNow(false)" class="btn-action btn-pay" style="margin-bottom:10px;">
+                <i class="fa-solid fa-circle-check"></i> Saya Sudah Bayar / Cek Gateway
             </button>
-            <button type="button" onclick="cancelActivePayment()" class="btn-action" style="background:#fef2f2; color:#dc2626; border:1px solid #fecaca;">
-                <i class="fa-solid fa-ban"></i> Batalkan Tagihan
+            <button type="button" id="btn-cancel-qris" onclick="cancelActivePayment()" disabled class="btn-action" style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;">
+                <i class="fa-solid fa-lock"></i> QR Baru Terkunci (15 Menit)
             </button>
         </div>
     </div>
@@ -309,10 +313,11 @@
         });
         document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAllModals(); });
 
-        // Tampilkan QR dari gateway + hitung mundur kedaluwarsa
+        // Tampilkan QR dari gateway + hitung mundur kedaluwarsa + kunci 15 menit
         function openQrisModal(inv) {
             $('qris-amount').innerText = rupiah(inv.amount);
             $('qris-title').innerText = inv.label || 'Tagihan';
+            if ($('qris-orderid')) $('qris-orderid').innerText = inv.orderId ? ('Invoice: ' + inv.orderId) : '';
 
             const box = $('qris-box');
             box.innerHTML = '';
@@ -326,23 +331,45 @@
                 new QRCode(box, { text: inv.qrString, width: 240, height: 240 });
             }
 
+            const btnCancel = $('btn-cancel-qris');
+            const lockNote = $('qris-lock-note');
+
             clearInterval(timerId);
             const tick = () => {
-                const s = Math.max(0, Math.floor((inv.expiresAtMs - Date.now()) / 1000));
+                const s = Math.max(0, Math.floor((Number(inv.expiresAtMs || 0) - Date.now()) / 1000));
                 $('qris-timer').innerText = s
-                    ? `Berlaku ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
-                    : 'QR kedaluwarsa. Tutup lalu buat ulang.';
+                    ? `Berlaku ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+                    : 'QR kedaluwarsa (15 menit habis). Anda sekarang dapat membuat QR baru.';
+
+                if (btnCancel) {
+                    if (s > 0) {
+                        const remMin = Math.max(1, Math.ceil(s / 60));
+                        btnCancel.disabled = true;
+                        btnCancel.style.cssText = 'background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;';
+                        btnCancel.innerHTML = `<i class="fa-solid fa-lock"></i> QR Baru Terkunci (${remMin} mnt)`;
+                    } else {
+                        btnCancel.disabled = false;
+                        btnCancel.style.cssText = 'background:#003366; color:#ffffff; border:1px solid #003366; cursor:pointer;';
+                        btnCancel.innerHTML = '<i class="fa-solid fa-rotate"></i> Kedaluwarsa • Buat Tagihan Baru';
+                    }
+                }
+                if (lockNote) {
+                    if (s > 0) {
+                        lockNote.style.background = '#eff6ff';
+                        lockNote.style.borderColor = '#bfdbfe';
+                        lockNote.style.color = '#1e3a8a';
+                        lockNote.innerHTML = 'Nominal &amp; kode unik QRIS ini <b>dikunci 15 menit</b> (tetap sama meski halaman dimuat ulang) hingga dibayar atau kedaluwarsa.';
+                    } else {
+                        lockNote.style.background = '#fef2f2';
+                        lockNote.style.borderColor = '#fecaca';
+                        lockNote.style.color = '#991b1b';
+                        lockNote.innerHTML = 'Masa berlaku 15 menit kode QR ini telah habis. Klik tombol <b>Kedaluwarsa • Buat Tagihan Baru</b> jika ingin membuat tagihan baru.';
+                    }
+                }
+
                 if (!s) {
                     clearInterval(timerId);
-                    try {
-                        window.CendekiaNotifikasi?.notifPembayaran?.({
-                            status: 'expired',
-                            packageName: inv.label || 'Tagihan Administrasi',
-                            amount: inv.amount,
-                            invoiceNo: inv.orderId || '',
-                            urlTujuan: '/payment.html'
-                        });
-                    } catch (e) {}
+                    try { setWaitingUI(); } catch (_) {}
                 }
             };
             tick();
@@ -360,33 +387,68 @@
             return data.sem3_paymentStatus === 'verified' || (data.sem3_paymentStatus == null && !!data.sem3_status);
         }
 
+        window.checkActivePaymentNow = async (silent = false) => {
+            if (paymentHandled) return false;
+            const btnCheck = $('btn-check-qris');
+            if (btnCheck && !silent) {
+                btnCheck.disabled = true;
+                btnCheck.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Mengecek Gateway...';
+            }
+            const inv = currentUser && currentUser.pendingInvoice;
+            try {
+                const token = await getAuth().currentUser.getIdToken();
+                const res = await fetch('/api/qris?action=check', { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
+                if (res.ok) {
+                    const d = await res.json();
+                    const st = String(d.status || '').toUpperCase();
+                    if (d.paid || st === 'PAID') {
+                        handlePaymentSuccess();
+                        return true;
+                    }
+                    if (st === 'EXPIRED' || st === 'FAILED' || st === 'CANCELLED') {
+                        clearInterval(pollId);
+                        closeAllModals();
+                        try {
+                            window.CendekiaNotifikasi?.notifPembayaran?.({
+                                status: st.toLowerCase(),
+                                packageName: inv?.label || 'Tagihan Administrasi',
+                                amount: inv?.amount || 0,
+                                invoiceNo: inv?.orderId || '',
+                                urlTujuan: '/payment.html'
+                            });
+                        } catch (e) {}
+                        if (!silent) {
+                            showCustomModal('error', 'Tagihan ' + st, `Status tagihan berubah menjadi ${st}. Anda dapat membuat tagihan QRIS baru.`);
+                            setTimeout(() => location.reload(), 1600);
+                        }
+                        return false;
+                    }
+                    if (!silent) {
+                        const invAmt = inv?.amount ? rupiah(inv.amount) : '-';
+                        showCustomModal('info', 'Menunggu Pembayaran', `Gateway KasKuy masih menunggu transfer tepat sebesar ${invAmt}. Pastikan nominal sudah sesuai hingga digit kode unik.`);
+                    }
+                }
+            } catch (e) {
+                if (!silent) {
+                    showCustomModal('error', 'Gagal Cek Status', 'Koneksi terganggu. Coba beberapa saat lagi.');
+                }
+            } finally {
+                if (btnCheck && !silent) {
+                    btnCheck.disabled = false;
+                    btnCheck.innerHTML = '<i class="fa-solid fa-circle-check"></i> Saya Sudah Bayar / Cek Gateway';
+                }
+            }
+            return false;
+        };
+
         // Cadangan webhook: minta server mengecek status ke gateway tiap 10 detik
         function startPolling() {
             clearInterval(pollId);
             pollId = setInterval(async () => {
                 const inv = currentUser && currentUser.pendingInvoice;
                 if (paymentHandled || document.hidden) return;
-                if (!inv || inv.expiresAtMs < Date.now()) { clearInterval(pollId); return; }
-                try {
-                    const token = await getAuth().currentUser.getIdToken();
-                    const res = await fetch('/api/qris?action=check', { method: 'POST', headers: { Authorization: 'Bearer ' + token } });
-                    if (res.ok) {
-                        const d = await res.json();
-                        const st = String(d.status || '').toUpperCase();
-                        if (st === 'EXPIRED' || st === 'FAILED' || st === 'CANCELLED') {
-                            clearInterval(pollId);
-                            closeAllModals();
-                            window.CendekiaNotifikasi?.notifPembayaran?.({
-                                status: st.toLowerCase(),
-                                packageName: inv.label || 'Tagihan Administrasi',
-                                amount: inv.amount,
-                                invoiceNo: inv.orderId || '',
-                                urlTujuan: '/payment.html'
-                            });
-                            showCustomModal('error', 'Tagihan ' + st, `Status tagihan berubah menjadi ${st}. Silakan buat tagihan baru jika ingin melanjutkan.`);
-                        }
-                    }
-                } catch (e) { /* diam: listener Firestore tetap jalan */ }
+                if (!inv || Number(inv.expiresAtMs || 0) < Date.now()) { clearInterval(pollId); return; }
+                await window.checkActivePaymentNow(true);
             }, 10000);
         }
 
@@ -418,32 +480,46 @@
         }
 
         window.cancelActivePayment = async () => {
+            const inv = currentUser && currentUser.pendingInvoice;
+            if (inv && inv.expiresAtMs && Date.now() < Number(inv.expiresAtMs)) {
+                const remMin = Math.max(1, Math.ceil((Number(inv.expiresAtMs) - Date.now()) / 60000));
+                showCustomModal('info', 'Tagihan Dikunci 15 Menit', `Tagihan ${inv.orderId || ''} (${rupiah(inv.amount)}) sedang terkunci dan tidak dapat dibatalkan atau diganti kode QR baru sebelum 15 menit selesai (~${remMin} menit lagi).`);
+                return;
+            }
             try {
                 const token = await getAuth().currentUser.getIdToken();
-                const inv = currentUser && currentUser.pendingInvoice;
                 $('modal-loading').classList.add('active');
                 const r = await fetch('/api/qris?action=cancel', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-                    body: JSON.stringify({ status: 'cancelled', reason: 'Dibatalkan oleh siswa di payment.html' })
+                    body: JSON.stringify({ status: 'expired', reason: 'QR kedaluwarsa setelah 15 menit, siswa membuat ulang' })
                 });
+                const d = await r.json().catch(() => ({}));
                 $('modal-loading').classList.remove('active');
+                if (r.status === 409 && d.lockedPending) {
+                    showCustomModal('info', 'Tagihan Dikunci 15 Menit', d.error || 'Tagihan masih dalam masa aktif 15 menit.');
+                    return;
+                }
                 clearInterval(pollId);
                 closeAllModals();
                 if (r.ok) {
-                    window.CendekiaNotifikasi?.notifPembayaran?.({
-                        status: 'cancelled',
-                        packageName: inv?.label || 'Tagihan Administrasi',
-                        amount: inv?.amount || 0,
-                        invoiceNo: inv?.orderId || '',
-                        urlTujuan: '/payment.html'
-                    });
-                    showCustomModal('info', 'Tagihan Dibatalkan', 'Tagihan QRIS berhasil dibatalkan. Anda dapat membuat tagihan baru kapan saja.');
-                    setTimeout(() => location.reload(), 1600);
+                    try {
+                        window.CendekiaNotifikasi?.notifPembayaran?.({
+                            status: 'expired',
+                            packageName: inv?.label || 'Tagihan Administrasi',
+                            amount: inv?.amount || 0,
+                            invoiceNo: inv?.orderId || '',
+                            urlTujuan: '/payment.html'
+                        });
+                    } catch (e) {}
+                    showCustomModal('info', 'Siap Membuat QR Baru', 'Tagihan kedaluwarsa telah ditutup. Halaman akan dimuat ulang agar Anda bisa membuat tagihan baru.');
+                    setTimeout(() => location.reload(), 1400);
+                } else {
+                    showCustomModal('error', 'Gagal', d.error || 'Tidak dapat menutup tagihan.');
                 }
             } catch (err) {
                 $('modal-loading').classList.remove('active');
-                showCustomModal('error', 'Gagal Membatalkan', err.message || 'Coba ulangi sesaat lagi.');
+                showCustomModal('error', 'Gagal Memproses', err.message || 'Coba ulangi sesaat lagi.');
             }
         };
 
@@ -484,6 +560,13 @@
 
                 const sem = getSem(currentUser);
                 currentUser.pendingInvoice = inv;
+
+                if (inv.paid === true) {
+                    $('modal-loading').classList.remove('active');
+                    handlePaymentSuccess();
+                    return;
+                }
+
                 currentUser[sem < 3 ? 'paymentStatus' : 'sem3_paymentStatus'] = 'waiting';
 
                 $('modal-loading').classList.remove('active');
@@ -491,15 +574,17 @@
                 setWaitingUI();
                 $('amount-display').innerText = rupiah(inv.amount);
                 watchPayment(sem);
-                try {
-                    window.CendekiaNotifikasi?.notifPembayaran?.({
-                        status: 'pending',
-                        packageName: inv.label || 'Tagihan Administrasi',
-                        amount: inv.amount,
-                        invoiceNo: inv.orderId || '',
-                        urlTujuan: '/payment.html'
-                    });
-                } catch (e) {}
+                if (!inv.resumed) {
+                    try {
+                        window.CendekiaNotifikasi?.notifPembayaran?.({
+                            status: 'pending',
+                            packageName: inv.label || 'Tagihan Administrasi',
+                            amount: inv.amount,
+                            invoiceNo: inv.orderId || '',
+                            urlTujuan: '/payment.html'
+                        });
+                    } catch (e) {}
+                }
             } catch (e) {
                 console.error(e);
                 $('modal-loading').classList.remove('active');
@@ -522,6 +607,10 @@
         function setWaitingUI() {
             const badge = $('status-badge');
             const actionArea = $('action-area');
+            const inv = currentUser && currentUser.pendingInvoice;
+            const isLocked = !!(inv && inv.expiresAtMs && Number(inv.expiresAtMs) > Date.now());
+            const remMin = isLocked ? Math.max(1, Math.ceil((Number(inv.expiresAtMs) - Date.now()) / 60000)) : 0;
+
             if (badge) {
                 badge.className = 'status-badge st-waiting';
                 badge.innerHTML = '<i class="fa-solid fa-clock"></i> MENUNGGU VERIFIKASI';
@@ -529,14 +618,20 @@
             if (actionArea) {
                 actionArea.innerHTML = `
                     <button onclick="reopenPendingPayment()" class="btn-action btn-pay" style="background: #0ea5e9; color: white;">
-                        <i class="fa-solid fa-qrcode"></i> Lihat Kode Bayar
+                        <i class="fa-solid fa-qrcode"></i> Lihat Kode Bayar (Terkunci)
                     </button>
-                    <button onclick="cancelActivePayment()" class="btn-action" style="background: #fef2f2; color: #dc2626; border: 1px solid #fecaca;">
-                        <i class="fa-solid fa-ban"></i> Batalkan Tagihan
+                    <button onclick="checkActivePaymentNow(false)" class="btn-action" style="background: #dcfce7; color: #15803d; border: 1px solid #86efac;">
+                        <i class="fa-solid fa-circle-check"></i> Saya Sudah Bayar / Cek Gateway
                     </button>
-                    <button onclick="location.reload()" class="btn-action btn-waiting" style="background: #f1f5f9; color: #475569;">
-                        <i class="fa-solid fa-rotate-right"></i> Muat Ulang Halaman
-                    </button>
+                    ${isLocked ? `
+                        <button onclick="cancelActivePayment()" class="btn-action" style="background: #f1f5f9; color: #64748b; border: 1px solid #cbd5e1;">
+                            <i class="fa-solid fa-lock"></i> Buat QR Baru Terkunci (${remMin} mnt)
+                        </button>
+                    ` : `
+                        <button onclick="cancelActivePayment()" class="btn-action" style="background: #003366; color: #ffffff;">
+                            <i class="fa-solid fa-rotate"></i> Kedaluwarsa • Reset &amp; Buat QR Baru
+                        </button>
+                    `}
                 `;
             }
         }
@@ -677,8 +772,17 @@
                 return;
             }
 
-            // Kalau sedang menunggu verifikasi, pantau sampai terverifikasi
-            if (isWaiting(currentUser, sem)) watchPayment(sem);
+            // Jika status menunggu pembayaran, segera cek gateway & tampilkan QR aktif yang terkunci
+            const hasWaitingFlag = sem < 3
+                ? (currentUser.paymentStatus === 'waiting' && currentUser.statusPembayaran !== 'Lunas')
+                : currentUser.sem3_paymentStatus === 'waiting';
+            if (hasWaitingFlag) {
+                await window.checkActivePaymentNow(true);
+            }
+            if (!paymentHandled && isWaiting(currentUser, sem)) {
+                watchPayment(sem);
+                reopenPendingPayment();
+            }
         })();
     </script>
 </body>

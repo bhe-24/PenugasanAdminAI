@@ -1639,7 +1639,7 @@
             document.getElementById('customAlertModal').style.display = 'none';
         }
 
-        function handleRegistration(e) {
+        async function handleRegistration(e) {
             e.preventDefault();
 
             const name = document.getElementById('custName').value.trim();
@@ -1665,6 +1665,26 @@
                 showCustomAlert('Kata Sandi Tidak Cocok', 'Konfirmasi kata sandi tidak sama dengan kata sandi.');
                 return;
             }
+
+            // CEK KUNCI 15 MENIT: Jika sudah ada tagihan QRIS aktif < 15 menit yang belum selesai, dilarang membuat QR baru!
+            try {
+                const rawActiveInv = localStorage.getItem('cendekia_active_checkout_invoice');
+                if (rawActiveInv) {
+                    const activeInv = JSON.parse(rawActiveInv);
+                    if (activeInv && activeInv.orderId && Number(activeInv.expiresAtMs || 0) > Date.now() && String(activeInv.status || 'pending').toLowerCase() === 'pending') {
+                        const minsLeft = Math.max(1, Math.ceil((Number(activeInv.expiresAtMs) - Date.now()) / 60000));
+                        await Swal.fire({
+                            icon: 'info',
+                            title: 'Pembayaran Sebelumnya Masih Aktif',
+                            html: `Tagihan QRIS <b>${activeInv.orderId}</b> sebesar <b>Rp ${Number(activeInv.totalAmount || 0).toLocaleString('id-ID')}</b> masih berlaku (sisa ±${minsLeft} menit). Anda tidak dapat membuat kode QR baru sebelum pembayaran selesai atau 15 menit kedaluwarsa.`,
+                            confirmButtonText: 'Lanjutkan Pembayaran Aktif',
+                            confirmButtonColor: '#003366'
+                        });
+                        window.location.href = `/payment-checkout.html?invoice=${encodeURIComponent(activeInv.orderId)}&paket=${encodeURIComponent(activeInv.packageId || currentPackage.id)}`;
+                        return;
+                    }
+                }
+            } catch (_) {}
 
             // Bersihkan draf otomatis formulir karena pendaftaran sedang dilanjutkan
             try { localStorage.removeItem(DRAFT_KEY); } catch(err) {}
@@ -2291,6 +2311,24 @@
                 restoreCheckoutDraft();
                 updateSubmitButtonState();
             } else {
+                // Cek apakah ada pembayaran QRIS aktif < 15 menit yang tertunda -> tampilkan tombol/peringatan resume
+                try {
+                    const rawActiveInv = localStorage.getItem('cendekia_active_checkout_invoice');
+                    if (rawActiveInv) {
+                        const activeInv = JSON.parse(rawActiveInv);
+                        if (activeInv && activeInv.orderId && Number(activeInv.expiresAtMs || 0) > Date.now()) {
+                            const portalBtn = document.getElementById('btnPaymentPortal');
+                            if (portalBtn) {
+                                portalBtn.href = `/payment-checkout.html?invoice=${encodeURIComponent(activeInv.orderId)}&paket=${encodeURIComponent(activeInv.packageId || '5k')}`;
+                                portalBtn.innerHTML = `<i class="fa-solid fa-qrcode"></i> Lanjutkan Bayar QRIS Aktif (Rp ${Number(activeInv.totalAmount || 0).toLocaleString('id-ID')})`;
+                            }
+                            const statusSub = document.querySelector('.status-sub');
+                            if (statusSub) {
+                                statusSub.innerHTML = `<span style="color:#b45309; font-weight:700;">Tagihan QRIS <b>${activeInv.orderId}</b> sedang menunggu pembayaran (Rp ${Number(activeInv.totalAmount || 0).toLocaleString('id-ID')}). <a href="/payment-checkout.html?invoice=${encodeURIComponent(activeInv.orderId)}&paket=${encodeURIComponent(activeInv.packageId || '5k')}" style="color:#0284c7; text-decoration:underline;">Buka QRIS Sekarang &rarr;</a></span>`;
+                            }
+                        }
+                    }
+                } catch (_) {}
                 // Pulihkan draf formulir yang belum selesai jika ada
                 restoreCheckoutDraft();
                 updateSubmitButtonState();

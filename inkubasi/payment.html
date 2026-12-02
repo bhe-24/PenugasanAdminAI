@@ -181,14 +181,22 @@
         <div class="modal-box">
             <button class="close-modal" onclick="closeAllModals()">&times;</button>
             <h3 class="modal-h3">Scan QRIS</h3>
-            <p id="qris-title" style="font-size:0.85rem; color:#64748b; margin-bottom:5px;">-</p>
-            <p id="qris-amount" style="font-size:1.5rem; font-weight:800; color:#1e293b; margin:0 0 15px 0;">Rp -</p>
-            <img src="https://imgur.com/ENHMOVk.png" style="width:100%; border-radius:12px; border:2px solid #eee; margin-bottom:15px;">
-            <p class="modal-p" style="font-size:0.85rem; margin-bottom: 15px; font-weight: 600; color: #d97706;">
-                Transfer TEPAT sesuai nominal di atas.<br>Verifikasi otomatis dalam 1 menit.
+            <p id="qris-title" style="font-size:0.85rem; color:#64748b; margin-bottom:4px;">-</p>
+            <p id="qris-orderid" style="font-size:0.72rem; color:#64748b; font-family:monospace; margin:0 0 4px 0;"></p>
+            <p id="qris-amount" style="font-size:1.5rem; font-weight:800; color:#1e293b; margin:0 0 12px 0;">Rp -</p>
+            <img id="qris-image" src="" style="width:230px; max-width:100%; border-radius:12px; border:2px solid #eee; margin:0 auto 10px; display:block;" alt="QRIS Payment">
+            <p id="qris-timer" style="font-size:0.84rem; font-weight:700; color:#b45309; margin:0 0 10px;"></p>
+            <div id="qris-lock-note" style="font-size:0.74rem; color:#1e3a8a; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:8px 10px; margin-bottom:12px; line-height:1.4;">
+                Nominal &amp; kode QRIS ini <b>dikunci 15 menit</b> (tetap sama saat di-refresh) hingga dibayar atau waktu habis.
+            </div>
+            <p class="modal-p" style="font-size:0.84rem; margin-bottom: 12px; font-weight: 600; color: #d97706;">
+                Transfer TEPAT sesuai nominal di atas.<br>Verifikasi otomatis oleh Gateway KasKuy.
             </p>
-            <button class="btn-action btn-waiting" style="cursor: default; opacity: 0.7;">
-                <i class="fa-solid fa-hourglass-half"></i> Sistem Mengecek Otomatis
+            <button type="button" onclick="checkInkubasiQrisNow(false)" class="btn-action btn-pay" style="margin-bottom:8px;">
+                <i class="fa-solid fa-circle-check"></i> Saya Sudah Bayar / Cek Gateway
+            </button>
+            <button type="button" id="btn-retry-qris" onclick="retryExpiredInkubasiQris()" disabled class="btn-action" style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;">
+                <i class="fa-solid fa-lock"></i> QR Baru Terkunci (15 Menit)
             </button>
         </div>
     </div>
@@ -234,6 +242,103 @@
         let currentUser = null;
         let unsubscribePayment = null;
         let unsubscribePaymentSem3 = null;
+        let inkubasiTimerId = null;
+        let inkubasiPollId = null;
+        let activeInkubasiInv = null;
+
+        function getInkubasiSid() {
+            const k = 'cendekia_browser_sid';
+            let sid = localStorage.getItem(k);
+            if (!sid) {
+                sid = 'sid-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                localStorage.setItem(k, sid);
+            }
+            return sid;
+        }
+
+        function getInkubasiLockKey(scope = 'default') {
+            return 'cendekia_inkubasi_pay_v1:' + (currentUser?.uid || 'anon') + ':' + scope;
+        }
+
+        function loadInkubasiInv(scope) {
+            try {
+                const raw = localStorage.getItem(getInkubasiLockKey(scope));
+                if (raw) return JSON.parse(raw);
+            } catch (_) {}
+            return (currentUser && currentUser.pendingInvoice && currentUser.pendingInvoice.orderId)
+                ? currentUser.pendingInvoice
+                : null;
+        }
+
+        function saveInkubasiInv(scope, inv) {
+            activeInkubasiInv = { ...inv, scope };
+            try { localStorage.setItem(getInkubasiLockKey(scope), JSON.stringify(activeInkubasiInv)); } catch (_) {}
+        }
+
+        function clearInkubasiInv(scope) {
+            activeInkubasiInv = null;
+            try { localStorage.removeItem(getInkubasiLockKey(scope)); } catch (_) {}
+        }
+
+        function openInkubasiQrisModal(inv) {
+            if (!inv) return;
+            activeInkubasiInv = inv;
+            const finalAmount = Number(inv.totalAmount || inv.amount || 0);
+            document.getElementById('qris-amount').innerText = "Rp " + finalAmount.toLocaleString('id-ID');
+            document.getElementById('qris-title').innerText = inv.label || 'Pembayaran QRIS';
+            if (document.getElementById('qris-orderid')) {
+                document.getElementById('qris-orderid').innerText = inv.orderId ? ('Invoice: ' + inv.orderId) : '';
+            }
+            const imgEl = document.getElementById('qris-image');
+            if (imgEl) {
+                imgEl.src = inv.qrImage
+                    ? inv.qrImage
+                    : `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(inv.qrString || '')}`;
+            }
+            document.getElementById('modal-qris').classList.add('active');
+
+            const timerEl = document.getElementById('qris-timer');
+            const retryBtn = document.getElementById('btn-retry-qris');
+            const lockNote = document.getElementById('qris-lock-note');
+            clearInterval(inkubasiTimerId);
+
+            const tick = () => {
+                const s = Math.max(0, Math.floor((Number(inv.expiresAtMs || 0) - Date.now()) / 1000));
+                if (timerEl) {
+                    timerEl.innerText = s
+                        ? `Berlaku ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+                        : 'QR kedaluwarsa (15 menit habis). Silakan buat QR baru.';
+                }
+                if (retryBtn) {
+                    if (s > 0) {
+                        const remMin = Math.max(1, Math.ceil(s / 60));
+                        retryBtn.disabled = true;
+                        retryBtn.style.cssText = 'background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;';
+                        retryBtn.innerHTML = `<i class="fa-solid fa-lock"></i> QR Baru Terkunci (${remMin} mnt)`;
+                    } else {
+                        retryBtn.disabled = false;
+                        retryBtn.style.cssText = 'background:#003366; color:#ffffff; border:1px solid #003366; cursor:pointer;';
+                        retryBtn.innerHTML = '<i class="fa-solid fa-rotate"></i> Kedaluwarsa • Buat QR Baru';
+                    }
+                }
+                if (lockNote) {
+                    if (s > 0) {
+                        lockNote.style.background = '#eff6ff';
+                        lockNote.style.borderColor = '#bfdbfe';
+                        lockNote.style.color = '#1e3a8a';
+                        lockNote.innerHTML = 'Nominal &amp; kode QRIS ini <b>dikunci 15 menit</b> (tetap sama saat di-refresh) hingga dibayar atau waktu habis.';
+                    } else {
+                        lockNote.style.background = '#fef2f2';
+                        lockNote.style.borderColor = '#fecaca';
+                        lockNote.style.color = '#991b1b';
+                        lockNote.innerHTML = 'Waktu 15 menit berakhir. Klik <b>Kedaluwarsa • Buat QR Baru</b> untuk membuat kode baru.';
+                    }
+                }
+                if (!s) clearInterval(inkubasiTimerId);
+            };
+            tick();
+            inkubasiTimerId = setInterval(tick, 1000);
+        }
 
         // ============================================================
         // KONSTANTA KHUSUS SEMESTER 3 (independen dari siklus admin)
@@ -288,87 +393,200 @@
             modal.classList.add('active');
         };
 
-        // --- PAYMENT FLOW OTOMATIS (SEMESTER 1-2 / UJIAN, TIDAK BERUBAH) ---
-        window.showQRIS = async (amount, label) => {
-            document.getElementById('modal-loading').classList.add('active');
+        function activeScope() {
+            const rawSem = currentUser?.semester || 1;
+            const sem = parseInt(String(rawSem).replace(/\D/g, '')) || 1;
+            return sem >= 3 ? 'sem3' : 'sem12';
+        }
 
-            const uniqueCode = Math.floor(Math.random() * 500) + 1;
-            const finalAmount = amount + uniqueCode;
-
+        window.checkInkubasiQrisNow = async (silent = false) => {
+            const scope = activeScope();
+            const inv = activeInkubasiInv || loadInkubasiInv(scope);
+            if (!inv || !inv.orderId) return false;
             try {
-                await updateDoc(doc(db, 'users', currentUser.uid), { 
-                    paymentStatus: 'waiting', 
-                    pendingAmount: finalAmount 
+                const res = await fetch('/api/qris?action=check-checkout', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderId: inv.orderId, gatewayId: inv.gatewayId || '' })
                 });
+                const d = await res.json().catch(() => ({}));
+                const st = String(d.status || '').toUpperCase();
+                if (d.paid || st === 'PAID') {
+                    try {
+                        const upd = scope === 'sem3'
+                            ? { sem3_paymentStatus: 'verified' }
+                            : { paymentStatus: 'verified', statusPembayaran: 'Lunas' };
+                        await updateDoc(doc(db, 'users', currentUser.uid), upd);
+                    } catch (_) {}
+                    handlePaymentSuccess();
+                    return true;
+                }
+                if (st === 'EXPIRED' || st === 'CANCELLED' || st === 'FAILED') {
+                    clearInkubasiInv(scope);
+                    if (!silent) showCustomModal('info', 'Tagihan ' + st, `Tagihan ${inv.orderId} berstatus ${st}.`);
+                    return false;
+                }
+                if (!silent) {
+                    showCustomModal('info', 'Menunggu Pembayaran', `Transfer tepat sebesar Rp ${Number(inv.totalAmount || inv.amount || 0).toLocaleString('id-ID')}.`);
+                }
+            } catch (_) {
+                if (!silent) showCustomModal('error', 'Gagal Cek', 'Gangguan koneksi sementara.');
+            }
+            return false;
+        };
 
-                document.getElementById('qris-amount').innerText = "Rp " + finalAmount.toLocaleString('id-ID');
-                document.getElementById('qris-title').innerText = label + " (+ Kode Unik)";
-                document.getElementById('modal-loading').classList.remove('active');
-                document.getElementById('modal-qris').classList.add('active');
-
-                if (unsubscribePayment) unsubscribePayment();
-                unsubscribePayment = onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
-                    const data = docSnap.data();
-                    if (data.statusPembayaran === 'Lunas' || data.paymentStatus === 'verified') {
-                        if (unsubscribePayment) unsubscribePayment();
-                        handlePaymentSuccess();
-                    }
-                });
-
-            } catch(e) {
-                document.getElementById('modal-loading').classList.remove('active');
-                showCustomModal('error', 'Gagal', 'Gagal mengaktifkan sistem pembayaran.');
+        window.retryExpiredInkubasiQris = async () => {
+            const scope = activeScope();
+            const inv = activeInkubasiInv || loadInkubasiInv(scope);
+            if (inv && inv.expiresAtMs && Date.now() < Number(inv.expiresAtMs)) {
+                const remMin = Math.max(1, Math.ceil((Number(inv.expiresAtMs) - Date.now()) / 60000));
+                showCustomModal('info', 'Terkunci 15 Menit', `Tagihan QRIS aktif masih berlaku (~${remMin} menit tersisa).`);
+                return;
+            }
+            clearInkubasiInv(scope);
+            window.closeAllModals();
+            if (inv && inv.baseAmount) {
+                if (scope === 'sem3') await window.showQRIS3(inv.baseAmount, inv.label || 'Semester 3', inv.stage || 'lunas');
+                else await window.showQRIS(inv.baseAmount, inv.label || 'Uang Ujian');
+            } else {
+                const resetUpd = scope === 'sem3' ? { sem3_paymentStatus: null, pendingInvoice: null } : { paymentStatus: 'unpaid', pendingInvoice: null };
+                await updateDoc(doc(db, 'users', currentUser.uid), resetUpd).catch(() => {});
+                location.reload();
             }
         };
 
-        // --- PAYMENT FLOW BARU KHUSUS SEMESTER 3 (field independen sem3_*) ---
-        window.showQRIS3 = async (amount, label, stage) => {
+        function startInkubasiPolling() {
+            clearInterval(inkubasiPollId);
+            inkubasiPollId = setInterval(() => {
+                if (document.hidden) return;
+                window.checkInkubasiQrisNow(true);
+            }, 10000);
+        }
+
+        async function startLegacyCheckoutQris({ amount, label, scope, stage = null }) {
             document.getElementById('modal-loading').classList.add('active');
-
-            const uniqueCode = Math.floor(Math.random() * 500) + 1;
-            const finalAmount = amount + uniqueCode;
-
             try {
-                await updateDoc(doc(db, 'users', currentUser.uid), {
-                    sem3_paymentStatus: 'waiting',
-                    sem3_pendingAmount: finalAmount,
-                    sem3_pendingStage: stage // 'cicilan1' | 'cicilan2' | 'lunas'
-                });
-
-                document.getElementById('qris-amount').innerText = "Rp " + finalAmount.toLocaleString('id-ID');
-                document.getElementById('qris-title').innerText = label + " (+ Kode Unik)";
-                document.getElementById('modal-loading').classList.remove('active');
-                document.getElementById('modal-qris').classList.add('active');
-
-                if (unsubscribePaymentSem3) unsubscribePaymentSem3();
-                unsubscribePaymentSem3 = onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
-                    const data = docSnap.data();
-                    // Admin akan set sem3_paymentStatus jadi null setelah konfirmasi
-                    if (data.sem3_pendingStage === null && data.sem3_paymentStatus === null) {
-                        // sudah dikonfirmasi (stage berubah/hilang setelah admin approve)
+                const existing = loadInkubasiInv(scope);
+                if (existing && existing.orderId && Number(existing.expiresAtMs || 0) > Date.now()) {
+                    const paid = await window.checkInkubasiQrisNow(true);
+                    if (paid) {
+                        document.getElementById('modal-loading').classList.remove('active');
+                        return;
                     }
-                    if (data.sem3_paymentStatus === 'verified' || (data.sem3_paymentStatus == null && data.sem3_status)) {
-                        if (unsubscribePaymentSem3) unsubscribePaymentSem3();
-                        handlePaymentSuccess();
-                    }
-                });
+                    document.getElementById('modal-loading').classList.remove('active');
+                    openInkubasiQrisModal(existing);
+                    setWaitingUI();
+                    startInkubasiPolling();
+                    return;
+                }
 
-            } catch(e) {
+                const res = await fetch('/api/qris?action=create-checkout', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        uid: currentUser.uid,
+                        clientSessionId: getInkubasiSid(),
+                        amount,
+                        packageName: label,
+                        userName: currentUser.name || 'Siswa',
+                        userEmail: currentUser.email || '',
+                        userPhone: currentUser.phone || '-'
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal membuat QRIS.');
+
+                const finalAmount = Number(data.totalAmount || data.amount || amount);
+                const invObj = {
+                    orderId: data.orderId,
+                    gatewayId: data.gatewayId || '',
+                    baseAmount: amount,
+                    uniqueCode: Number(data.uniqueCode || 0),
+                    totalAmount: finalAmount,
+                    amount: finalAmount,
+                    label,
+                    scope,
+                    stage,
+                    qrImage: data.qrImage || '',
+                    qrString: data.qrString || '',
+                    expiresAtMs: Number(data.expiresAtMs || (Date.now() + 15 * 60 * 1000))
+                };
+
+                if (data.paid === true) {
+                    saveInkubasiInv(scope, invObj);
+                    document.getElementById('modal-loading').classList.remove('active');
+                    handlePaymentSuccess();
+                    return;
+                }
+
+                const upd = scope === 'sem3'
+                    ? { sem3_paymentStatus: 'waiting', sem3_pendingAmount: finalAmount, sem3_pendingStage: stage, pendingInvoice: invObj }
+                    : { paymentStatus: 'waiting', pendingAmount: finalAmount, pendingInvoice: invObj };
+
+                await updateDoc(doc(db, 'users', currentUser.uid), upd);
+                Object.assign(currentUser, upd);
+                saveInkubasiInv(scope, invObj);
+
                 document.getElementById('modal-loading').classList.remove('active');
-                showCustomModal('error', 'Gagal', 'Gagal mengaktifkan sistem pembayaran.');
+                openInkubasiQrisModal(invObj);
+                setWaitingUI();
+                startInkubasiPolling();
+
+                if (scope === 'sem3') {
+                    if (unsubscribePaymentSem3) unsubscribePaymentSem3();
+                    unsubscribePaymentSem3 = onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
+                        const d = docSnap.data();
+                        if (d && (d.sem3_paymentStatus === 'verified' || (d.sem3_paymentStatus == null && d.sem3_status))) {
+                            if (unsubscribePaymentSem3) unsubscribePaymentSem3();
+                            handlePaymentSuccess();
+                        }
+                    });
+                } else {
+                    if (unsubscribePayment) unsubscribePayment();
+                    unsubscribePayment = onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
+                        const d = docSnap.data();
+                        if (d && (d.statusPembayaran === 'Lunas' || d.paymentStatus === 'verified')) {
+                            if (unsubscribePayment) unsubscribePayment();
+                            handlePaymentSuccess();
+                        }
+                    });
+                }
+            } catch (e) {
+                document.getElementById('modal-loading').classList.remove('active');
+                showCustomModal('error', 'Gagal', e.message || 'Gagal mengaktifkan sistem pembayaran.');
             }
-        };
+        }
+
+        // --- PAYMENT FLOW OTOMATIS (SEMESTER 1-2 / UJIAN, TERKUNCI 15 MENIT) ---
+        window.showQRIS = (amount, label) => startLegacyCheckoutQris({ amount, label, scope: 'sem12' });
+
+        // --- PAYMENT FLOW BARU KHUSUS SEMESTER 3 (field independen sem3_*, TERKUNCI 15 MENIT) ---
+        window.showQRIS3 = (amount, label, stage) => startLegacyCheckoutQris({ amount, label, scope: 'sem3', stage });
 
         function handlePaymentSuccess() {
+            clearInterval(inkubasiTimerId);
+            clearInterval(inkubasiPollId);
+            clearInkubasiInv('sem12');
+            clearInkubasiInv('sem3');
             closeAllModals();
             showCustomModal('success', 'Berhasil', 'PEMBAYARAN BERHASIL TERDETEKSI! Halaman akan diperbarui.');
             setTimeout(() => { location.reload(); }, 2500);
         }
 
         window.closeAllModals = () => {
+            clearInterval(inkubasiTimerId);
             if (unsubscribePayment) unsubscribePayment();
             if (unsubscribePaymentSem3) unsubscribePaymentSem3();
             document.querySelectorAll('.modal-overlay').forEach(el => el.classList.remove('active'));
+        };
+
+        window.reopenInkubasiQris = () => {
+            const scope = activeScope();
+            const inv = activeInkubasiInv || loadInkubasiInv(scope);
+            if (inv) {
+                openInkubasiQrisModal(inv);
+                startInkubasiPolling();
+            }
         };
 
         (async () => {
@@ -378,11 +596,20 @@
                 const sem = parseInt(String(rawSem).replace(/\D/g, '')) || 1;
                 renderData(currentUser, sem);
 
-                // Cek status waiting UJIAN (semester 1-2) -- tidak berubah
+                // Cek status waiting UJIAN (semester 1-2)
                 if (sem < 3 && currentUser.paymentStatus === 'waiting' && currentUser.statusPembayaran !== 'Lunas') {
                     setWaitingUI();
+                    const existing = loadInkubasiInv('sem12');
+                    if (existing && existing.orderId) {
+                        const paid = await window.checkInkubasiQrisNow(true);
+                        if (!paid && Number(existing.expiresAtMs || 0) > Date.now()) {
+                            openInkubasiQrisModal(existing);
+                            startInkubasiPolling();
+                        }
+                    }
                     onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
-                        if (docSnap.data().paymentStatus === 'verified' || docSnap.data().statusPembayaran === 'Lunas') {
+                        const d = docSnap.data();
+                        if (d && (d.paymentStatus === 'verified' || d.statusPembayaran === 'Lunas')) {
                             handlePaymentSuccess();
                         }
                     });
@@ -391,9 +618,17 @@
                 // Cek status waiting SEMESTER 3 (field independen)
                 if (sem >= 3 && currentUser.sem3_paymentStatus === 'waiting') {
                     setWaitingUI();
+                    const existing = loadInkubasiInv('sem3');
+                    if (existing && existing.orderId) {
+                        const paid = await window.checkInkubasiQrisNow(true);
+                        if (!paid && Number(existing.expiresAtMs || 0) > Date.now()) {
+                            openInkubasiQrisModal(existing);
+                            startInkubasiPolling();
+                        }
+                    }
                     onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
                         const d = docSnap.data();
-                        if (d.sem3_paymentStatus === 'verified' || d.sem3_paymentStatus == null) {
+                        if (d && (d.sem3_paymentStatus === 'verified' || d.sem3_paymentStatus == null)) {
                             handlePaymentSuccess();
                         }
                     });
@@ -404,8 +639,17 @@
         function setWaitingUI() {
             const badge = document.getElementById('status-badge');
             const actionArea = document.getElementById('action-area');
+            const scope = activeScope();
+            const existing = loadInkubasiInv(scope);
+            const isLocked = !!(existing && Number(existing.expiresAtMs || 0) > Date.now());
             if(badge) { badge.className = 'status-badge st-waiting'; badge.innerHTML = '<i class="fa-solid fa-clock"></i> MENUNGGU PEMBAYARAN'; }
-            if(actionArea) { actionArea.innerHTML = `<button onclick="location.reload()" class="btn-action btn-waiting"><i class="fa-solid fa-hourglass-half"></i> Mengecek Otomatis...</button>`; }
+            if(actionArea) {
+                actionArea.innerHTML = `
+                    ${existing ? `<button onclick="reopenInkubasiQris()" class="btn-action btn-pay" style="background:#0ea5e9; margin-bottom:8px;"><i class="fa-solid fa-qrcode"></i> Lihat Kode QRIS (Terkunci 15 Menit)</button>` : ''}
+                    <button onclick="checkInkubasiQrisNow(false)" class="btn-action btn-pay" style="margin-bottom:8px;"><i class="fa-solid fa-circle-check"></i> Cek Status Pembayaran</button>
+                    ${existing && !isLocked ? `<button onclick="retryExpiredInkubasiQris()" class="btn-action" style="background:#003366; color:#fff;"><i class="fa-solid fa-rotate"></i> Kedaluwarsa • Buat QR Baru</button>` : ''}
+                `;
+            }
         }
 
         async function renderData(user, sem) {

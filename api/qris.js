@@ -24,6 +24,8 @@ try {
 
 const BIAYA_LUNAS = 75450, BIAYA_CICILAN = 37725, DENDA = 0.10, MINGGU = 7 * 864e5;
 const CICILAN2_HARI = 30; // ASUMSI: jatuh tempo cicilan 2 = 30 hari setelah cicilan 1.
+const QR_LOCK_MS = 15 * 60 * 1000; // Ketat 15 menit (900 detik)
+const QR_EXPIRE_SECONDS = 900;
 
 /* ===== ADAPTER KASKUY (API v1) ===== */
 const GW_BASE = (process.env.KASKUY_BASE_URL || 'https://qris.kaskuy.com/api/v1').replace(/\/$/, '');
@@ -38,19 +40,57 @@ async function gw(path, opt = {}) {
   return j.data;
 }
 
+function capExpiresAt(gwExpiresAtMs, nowMs = Date.now()) {
+  const parsed = Number(gwExpiresAtMs);
+  if (Number.isFinite(parsed) && parsed > nowMs) {
+    return Math.min(parsed, nowMs + QR_LOCK_MS);
+  }
+  return nowMs + QR_LOCK_MS;
+}
+
+function crc16ccitt(str) {
+  let crc = 0xFFFF;
+  for (let i = 0; i < str.length; i++) {
+    crc ^= str.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) {
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1);
+      crc &= 0xFFFF;
+    }
+  }
+  return crc.toString(16).toUpperCase().padStart(4, '0');
+}
+
+function makeLockKey(parts) {
+  return crypto.createHash('sha256').update(parts.map(x => String(x || '')).join('|')).digest('hex').slice(0, 28);
+}
+
+function normalizeIdentityKey({ uid, email, clientSessionId, orderId }) {
+  const cleanUid = String(uid || '').trim();
+  if (cleanUid) return `uid:${cleanUid}`;
+  const e = String(email || '').trim().toLowerCase();
+  const placeholderEmails = new Set(['', '-', 'siswa@cendekia.id', 'member@cendekia.id', 'siswa@cendekiaaksara.com']);
+  if (e && !placeholderEmails.has(e) && e.includes('@')) return `email:${e}`;
+  const sid = String(clientSessionId || '').trim();
+  if (sid) return `sid:${sid}`;
+  if (orderId) return `ord:${String(orderId).trim()}`;
+  return '';
+}
+
 // POST /payments  (Idempotency-Key wajib; invoice unik per merchant)
 async function gwCreate({ orderId, amount, description }) {
+  const nowMs = Date.now();
   const d = await gw('/payments', {
     method: 'POST',
     headers: { 'Idempotency-Key': orderId },
-    body: JSON.stringify({ invoice: orderId, amount, description, expires_in: 1800 }), // 30 menit
+    body: JSON.stringify({ invoice: orderId, amount, description, expires_in: QR_EXPIRE_SECONDS }), // 15 menit (900 detik)
   });
   return {
     gatewayId: d.payment_id,
     qrString: d.qr_string || null,
     qrImage: d.qr_url || null,
     amount: Number(d.total_amount),                  // sudah termasuk kode unik dari gateway
-    expiresAtMs: new Date(d.expires_at).getTime(),
+    expiresAtMs: capExpiresAt(d.expires_at ? new Date(d.expires_at).getTime() : 0, nowMs),
+    createdAtMs: nowMs
   };
 }
 
@@ -130,29 +170,82 @@ async function handleCreate(req, res, raw) {
   if (!amount) return res.status(400).json({ error: 'Tidak ada tagihan aktif' });
 
   const p = user.pendingInvoice;
-  if (p && p.stage === stage && p.baseAmount === amount && p.expiresAtMs > Date.now() + 60000) {
-    return res.json({ label, amount: p.amount, qrImage: p.qrImage, qrString: p.qrString, expiresAtMs: p.expiresAtMs });
+  if (p && p.orderId) {
+    // Selalu sinkronkan status ke gateway terlebih dahulu sebelum memutuskan kedaluwarsa/buat baru
+    const chk = await settle(p.orderId).catch(() => ({ paid: false }));
+    if (chk && chk.paid) {
+      return res.json({
+        ok: true,
+        paid: true,
+        status: 'PAID',
+        orderId: p.orderId,
+        gatewayId: p.gatewayId || '',
+        label: p.label || label,
+        baseAmount: p.baseAmount || amount,
+        uniqueCode: p.uniqueCode ?? Math.max(0, Number(p.amount) - Number(p.baseAmount || amount)),
+        amount: p.amount,
+        totalAmount: p.amount
+      });
+    }
+    const stillValid = Number(p.expiresAtMs) > Date.now()
+      && !['EXPIRED', 'FAILED', 'CANCELLED'].includes(String(chk?.status || '').toUpperCase());
+    if (stillValid) {
+      // KUNCI KETAT 15 MENIT: Tidak boleh membuat QR/kode unik baru selama tagihan aktif masih berlaku
+      return res.json({
+        ok: true,
+        resumed: true,
+        lockedPending: true,
+        orderId: p.orderId,
+        gatewayId: p.gatewayId || '',
+        stage: p.stage || stage,
+        label: p.label || label,
+        baseAmount: p.baseAmount || amount,
+        uniqueCode: p.uniqueCode ?? Math.max(0, Number(p.amount) - Number(p.baseAmount || amount)),
+        amount: p.amount,
+        totalAmount: p.amount,
+        qrImage: p.qrImage || null,
+        qrString: p.qrString || null,
+        expiresAtMs: p.expiresAtMs,
+        createdAtMs: p.createdAtMs || (Number(p.expiresAtMs) - QR_LOCK_MS)
+      });
+    }
+    // Sudah melewati 15 menit & belum dibayar -> tandai kedaluwarsa sebelum membuat invoice baru
+    await db.doc('payments/' + p.orderId).set({ status: 'expired', updatedAt: FV.serverTimestamp() }, { merge: true }).catch(() => {});
   }
 
-  const orderId = `CA-${uid.slice(0, 6)}-${Date.now()}`;
+  const nowMs = Date.now();
+  const orderId = `CA-${uid.slice(0, 6)}-${nowMs}`;
   let inv;
+  let uniqueCode = 0;
   if (process.env.KASKUY_API_KEY) {
     inv = await gwCreate({ orderId, amount, description: label });
+    uniqueCode = Math.max(0, Number(inv.amount) - amount);
   } else {
-    // Fallback simulasi kode unik jika API KEY gateway belum diisi
-    const uniqueCode = Math.floor(100 + Math.random() * 899);
+    uniqueCode = Math.floor(100 + Math.random() * 899);
     const totalAmount = amount + uniqueCode;
     inv = {
-      gatewayId: 'SIM-' + Date.now(),
-      qrString: `00020101021226670016ID.CO.QRIS.WWW01189360099800000000000215CA${Date.now().toString().slice(-8)}52045812530336054${String(totalAmount).length.toString().padStart(2, '0')}${totalAmount}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG61055625262190115${orderId}6304ABCD`,
+      gatewayId: 'SIM-' + nowMs,
+      qrString: buildFallbackQrisString(orderId, totalAmount),
       qrImage: null,
       amount: totalAmount,
-      expiresAtMs: Date.now() + 1800 * 1000
+      expiresAtMs: nowMs + QR_LOCK_MS,
+      createdAtMs: nowMs
     };
   }
 
-  const rec = { orderId, gatewayId: inv.gatewayId, stage, baseAmount: amount, amount: inv.amount,
-                qrImage: inv.qrImage, qrString: inv.qrString, expiresAtMs: inv.expiresAtMs, label };
+  const rec = {
+    orderId,
+    gatewayId: inv.gatewayId,
+    stage,
+    baseAmount: amount,
+    uniqueCode,
+    amount: inv.amount,
+    qrImage: inv.qrImage,
+    qrString: inv.qrString,
+    expiresAtMs: inv.expiresAtMs,
+    createdAtMs: inv.createdAtMs || nowMs,
+    label
+  };
 
   await db.doc('payments/' + orderId).set({ uid, ...rec, status: 'pending', createdAt: FV.serverTimestamp() });
   await ref.update(sem >= 3
@@ -168,10 +261,17 @@ async function handleCreate(req, res, raw) {
     source: sem < 3 ? 'ujian' : 'sem3'
   });
 
-  res.json({ ok: true, orderId, label, amount: inv.amount, qrImage: inv.qrImage, qrString: inv.qrString, expiresAtMs: inv.expiresAtMs });
+  res.json({ ok: true, orderId, gatewayId: inv.gatewayId, stage, label, baseAmount: amount, uniqueCode, amount: inv.amount, totalAmount: inv.amount, qrImage: inv.qrImage, qrString: inv.qrString, expiresAtMs: inv.expiresAtMs, createdAtMs: rec.createdAtMs });
 }
 
-/* ===== action: create-checkout (Untuk Form Checkout Siswa Baru / payment-checkout.html) ===== */
+async function releaseLockDoc(collectionName, lockKey) {
+  if (!db || !lockKey) return;
+  try {
+    await db.doc(`${collectionName}/${lockKey}`).delete();
+  } catch (_) {}
+}
+
+/* ===== action: create-checkout (Untuk Form Checkout & Upgrade / payment-checkout.html & langganan.html) ===== */
 async function handleCreateCheckout(req, res, raw) {
   const body = JSON.parse(raw || '{}');
   const baseAmount = parseInt(body.amount) || 5000;
@@ -179,7 +279,147 @@ async function handleCreateCheckout(req, res, raw) {
   const userName = body.userName || 'Siswa Cendekia';
   const userEmail = body.userEmail || 'siswa@cendekia.id';
   const userPhone = body.userPhone || '-';
-  const orderId = body.orderId || `CHK-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 899)}`;
+  const requestedOrderId = String(body.orderId || '').trim();
+  const identityKey = normalizeIdentityKey({
+    uid: body.uid,
+    email: userEmail,
+    clientSessionId: body.clientSessionId,
+    orderId: requestedOrderId
+  });
+  const lockKey = identityKey ? makeLockKey(['checkout', identityKey]) : '';
+
+  // 1. Cek invoice aktif yang sedang terkunci (berdasarkan lockKey identitas ATAU orderId)
+  let existingOrder = null;
+  if (db) {
+    try {
+      if (lockKey) {
+        const lSnap = await db.doc('checkout_locks/' + lockKey).get();
+        if (lSnap.exists && lSnap.data()?.orderId) {
+          const oSnap = await db.doc('checkout_orders/' + lSnap.data().orderId).get();
+          if (oSnap.exists) existingOrder = oSnap.data();
+        }
+      }
+      if (!existingOrder && requestedOrderId) {
+        const oSnap = await db.doc('checkout_orders/' + requestedOrderId).get();
+        if (oSnap.exists) existingOrder = oSnap.data();
+      }
+    } catch (e) {
+      console.warn('Read checkout lock warn:', e.message);
+    }
+  }
+
+  if (existingOrder) {
+    const savedSt = normalizePayStatus(existingOrder.status);
+    if (savedSt === 'paid') {
+      await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
+      return res.json({
+        ok: true,
+        paid: true,
+        status: 'PAID',
+        resumed: true,
+        orderId: existingOrder.orderId,
+        gatewayId: existingOrder.gatewayId,
+        baseAmount: existingOrder.baseAmount,
+        uniqueCode: existingOrder.uniqueCode || 0,
+        totalAmount: existingOrder.amount,
+        amount: existingOrder.amount,
+        qrImage: existingOrder.qrImage,
+        qrString: existingOrder.qrString,
+        expiresAtMs: existingOrder.expiresAtMs,
+        createdAtMs: existingOrder.createdAtMs,
+        packageName: existingOrder.packageName || packageName,
+        label: existingOrder.packageName || packageName
+      });
+    }
+
+    if (savedSt === 'pending') {
+      // Cek status terkini ke KasKuy Gateway terlebih dahulu (penting bila user sudah bayar sesaat sebelum refresh!)
+      const gId = existingOrder.gatewayId;
+      if (gId && process.env.KASKUY_API_KEY && !String(gId).startsWith('SIM-')) {
+        try {
+          const st = await gwStatus(gId);
+          const norm = normalizePayStatus(st.status);
+          if (st.paid || norm === 'paid') {
+            await db.doc('checkout_orders/' + existingOrder.orderId).set({
+              status: 'paid',
+              paidAt: FV ? FV.serverTimestamp() : new Date()
+            }, { merge: true }).catch(() => {});
+            await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
+            await recordPaymentNotification(existingOrder.orderId, 'paid', {
+              packageName: existingOrder.packageName,
+              userName: existingOrder.userName,
+              userEmail: existingOrder.userEmail,
+              userPhone: existingOrder.userPhone,
+              amount: st.amount || existingOrder.amount,
+              source: 'checkout'
+            });
+            return res.json({
+              ok: true,
+              paid: true,
+              status: 'PAID',
+              resumed: true,
+              orderId: existingOrder.orderId,
+              gatewayId: existingOrder.gatewayId,
+              baseAmount: existingOrder.baseAmount,
+              uniqueCode: existingOrder.uniqueCode || 0,
+              totalAmount: st.amount || existingOrder.amount,
+              amount: st.amount || existingOrder.amount,
+              packageName: existingOrder.packageName || packageName,
+              label: existingOrder.packageName || packageName
+            });
+          }
+          if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
+            await db.doc('checkout_orders/' + existingOrder.orderId).set({ status: norm, updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+            await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
+            existingOrder = null;
+          }
+        } catch (err) {
+          console.warn('Kaskuy pre-check on create-checkout warn:', err.message);
+        }
+      }
+
+      if (existingOrder && Number(existingOrder.expiresAtMs) > Date.now()) {
+        // KUNCI KETAT 15 MENIT: Kembalikan persis invoice, kode unik, QRIS, dan sisa waktu yang sedang berjalan!
+        return res.json({
+          ok: true,
+          resumed: true,
+          lockedPending: true,
+          orderId: existingOrder.orderId,
+          gatewayId: existingOrder.gatewayId,
+          baseAmount: existingOrder.baseAmount,
+          uniqueCode: existingOrder.uniqueCode || 0,
+          totalAmount: existingOrder.amount,
+          amount: existingOrder.amount,
+          qrImage: existingOrder.qrImage,
+          qrString: existingOrder.qrString,
+          expiresAtMs: existingOrder.expiresAtMs,
+          createdAtMs: existingOrder.createdAtMs || (Number(existingOrder.expiresAtMs) - QR_LOCK_MS),
+          packageName: existingOrder.packageName || packageName,
+          label: existingOrder.packageName || packageName
+        });
+      }
+
+      if (existingOrder && Number(existingOrder.expiresAtMs) <= Date.now()) {
+        await db.doc('checkout_orders/' + existingOrder.orderId).set({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+        await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
+      }
+    } else if (savedSt === 'cancelled' || savedSt === 'expired' || savedSt === 'failed') {
+      // Hanya buka kunci bila sudah melewati masa aktif 15 menit (atau sudah expired/failed dari gateway)
+      if (savedSt === 'cancelled' && Number(existingOrder.expiresAtMs) > Date.now()) {
+        return res.status(409).json({
+          error: 'Tagihan sebelumnya masih terkunci dalam periode 15 menit. Silakan tunggu batas waktu QR berakhir.',
+          lockedPending: true,
+          expiresAtMs: existingOrder.expiresAtMs
+        });
+      }
+      await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
+    }
+  }
+
+  const nowMs = Date.now();
+  const orderId = (requestedOrderId && !existingOrder)
+    ? requestedOrderId
+    : `CHK-${nowMs.toString().slice(-6)}-${Math.floor(100 + Math.random() * 899)}`;
 
   let inv;
   let uniqueCode = 0;
@@ -193,35 +433,38 @@ async function handleCreateCheckout(req, res, raw) {
       uniqueCode = Math.floor(100 + Math.random() * 899);
       const totalAmount = baseAmount + uniqueCode;
       inv = {
-        gatewayId: 'SIM-' + Date.now(),
-        qrString: `00020101021226670016ID.CO.QRIS.WWW01189360099800000000000215CA${Date.now().toString().slice(-8)}52045812530336054${String(totalAmount).length.toString().padStart(2, '0')}${totalAmount}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG61055625262190115${orderId.replace(/[^a-zA-Z0-9]/g, '')}6304ABCD`,
+        gatewayId: 'SIM-' + nowMs,
+        qrString: buildFallbackQrisString(orderId, totalAmount),
         qrImage: null,
         amount: totalAmount,
-        expiresAtMs: Date.now() + 15 * 60 * 1000
+        expiresAtMs: nowMs + QR_LOCK_MS,
+        createdAtMs: nowMs
       };
     }
   } else {
-    // Generate 3 digit unique code
     uniqueCode = Math.floor(100 + Math.random() * 899);
     const totalAmount = baseAmount + uniqueCode;
     inv = {
-      gatewayId: 'SIM-' + Date.now(),
-      qrString: `00020101021226670016ID.CO.QRIS.WWW01189360099800000000000215CA${Date.now().toString().slice(-8)}52045812530336054${String(totalAmount).length.toString().padStart(2, '0')}${totalAmount}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG61055625262190115${orderId.replace(/[^a-zA-Z0-9]/g, '')}6304ABCD`,
+      gatewayId: 'SIM-' + nowMs,
+      qrString: buildFallbackQrisString(orderId, totalAmount),
       qrImage: null,
       amount: totalAmount,
-      expiresAtMs: Date.now() + 15 * 60 * 1000
+      expiresAtMs: nowMs + QR_LOCK_MS,
+      createdAtMs: nowMs
     };
   }
 
   const record = {
     orderId,
     gatewayId: inv.gatewayId,
+    lockKey,
     baseAmount,
     uniqueCode,
     amount: inv.amount,
     qrImage: inv.qrImage,
     qrString: inv.qrString,
     expiresAtMs: inv.expiresAtMs,
+    createdAtMs: inv.createdAtMs || nowMs,
     packageName,
     userName,
     userEmail,
@@ -232,7 +475,17 @@ async function handleCreateCheckout(req, res, raw) {
 
   if (db) {
     try {
-      await db.doc('checkout_orders/' + orderId).set({ ...record, createdAtMs: Date.now() });
+      await db.doc('checkout_orders/' + orderId).set(record);
+      if (lockKey) {
+        await db.doc('checkout_locks/' + lockKey).set({
+          orderId,
+          status: 'pending',
+          expiresAtMs: inv.expiresAtMs,
+          createdAtMs: record.createdAtMs,
+          amount: inv.amount,
+          updatedAt: FV ? FV.serverTimestamp() : new Date()
+        });
+      }
       await recordPaymentNotification(orderId, 'pending', {
         packageName,
         userName,
@@ -257,6 +510,8 @@ async function handleCreateCheckout(req, res, raw) {
     qrImage: inv.qrImage,
     qrString: inv.qrString,
     expiresAtMs: inv.expiresAtMs,
+    createdAtMs: record.createdAtMs,
+    packageName,
     label: packageName
   });
 }
@@ -277,8 +532,18 @@ async function handleCheckCheckout(req, res, raw) {
       if (snap.exists) {
         existingOrder = snap.data();
         const savedSt = normalizePayStatus(existingOrder.status);
-        if (savedSt === 'paid') return res.json({ paid: true, status: 'PAID', amount: existingOrder.amount });
+        if (savedSt === 'paid') {
+          await releaseLockDoc('checkout_locks', existingOrder.lockKey);
+          return res.json({
+            paid: true,
+            status: 'PAID',
+            orderId: existingOrder.orderId,
+            amount: existingOrder.amount,
+            uniqueCode: existingOrder.uniqueCode || 0
+          });
+        }
         if (savedSt === 'cancelled' || savedSt === 'expired' || savedSt === 'failed') {
+          await releaseLockDoc('checkout_locks', existingOrder.lockKey);
           return res.json({ paid: false, status: savedSt.toUpperCase(), amount: existingOrder.amount });
         }
       }
@@ -298,6 +563,7 @@ async function handleCheckCheckout(req, res, raw) {
               status: 'paid',
               paidAt: FV ? FV.serverTimestamp() : new Date()
             });
+            await releaseLockDoc('checkout_locks', existingOrder?.lockKey);
             await recordPaymentNotification(orderId, 'paid', {
               packageName: existingOrder?.packageName,
               userName: existingOrder?.userName,
@@ -308,7 +574,7 @@ async function handleCheckCheckout(req, res, raw) {
             });
           } catch(e) {}
         }
-        return res.json({ paid: true, status: 'PAID', amount: st.amount });
+        return res.json({ paid: true, status: 'PAID', orderId: orderId || existingOrder?.orderId, amount: st.amount || existingOrder?.amount, uniqueCode: existingOrder?.uniqueCode || 0 });
       }
       if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
         if (db && orderId) {
@@ -317,6 +583,7 @@ async function handleCheckCheckout(req, res, raw) {
               status: norm,
               updatedAt: FV ? FV.serverTimestamp() : new Date()
             });
+            await releaseLockDoc('checkout_locks', existingOrder?.lockKey);
             await recordPaymentNotification(orderId, norm, {
               packageName: existingOrder?.packageName,
               userName: existingOrder?.userName,
@@ -329,7 +596,7 @@ async function handleCheckCheckout(req, res, raw) {
         }
         return res.json({ paid: false, status: norm.toUpperCase(), amount: st.amount });
       }
-      return res.json({ paid: false, status: st.status || 'PENDING' });
+      return res.json({ paid: false, status: st.status || 'PENDING', orderId: orderId || existingOrder?.orderId, amount: existingOrder?.amount, uniqueCode: existingOrder?.uniqueCode || 0, expiresAtMs: existingOrder?.expiresAtMs });
     } catch(err) {
       console.warn('Kaskuy direct status check err:', err.message);
     }
@@ -340,6 +607,7 @@ async function handleCheckCheckout(req, res, raw) {
     if (db && orderId) {
       try {
         await db.doc('checkout_orders/' + orderId).update({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() });
+        await releaseLockDoc('checkout_locks', existingOrder.lockKey);
         await recordPaymentNotification(orderId, 'expired', {
           packageName: existingOrder.packageName,
           userName: existingOrder.userName,
@@ -352,7 +620,14 @@ async function handleCheckCheckout(req, res, raw) {
     return res.json({ paid: false, status: 'EXPIRED', amount: existingOrder.amount });
   }
 
-  return res.json({ paid: false, status: 'PENDING' });
+  return res.json({
+    paid: false,
+    status: 'PENDING',
+    orderId: orderId || existingOrder?.orderId,
+    amount: existingOrder?.amount,
+    uniqueCode: existingOrder?.uniqueCode || 0,
+    expiresAtMs: existingOrder?.expiresAtMs
+  });
 }
 
 async function handleCancelCheckout(req, res, raw) {
@@ -370,13 +645,34 @@ async function handleCancelCheckout(req, res, raw) {
       if (snap.exists) {
         orderMeta = snap.data() || {};
         if (normalizePayStatus(orderMeta.status) === 'paid') {
+          await releaseLockDoc('checkout_locks', orderMeta.lockKey);
           return res.json({ ok: true, paid: true, status: 'PAID' });
+        }
+        if (orderMeta.gatewayId && process.env.KASKUY_API_KEY && !String(orderMeta.gatewayId).startsWith('SIM-')) {
+          try {
+            const st = await gwStatus(orderMeta.gatewayId);
+            if (st.paid || normalizePayStatus(st.status) === 'paid') {
+              await ref.update({ status: 'paid', paidAt: FV ? FV.serverTimestamp() : new Date() });
+              await releaseLockDoc('checkout_locks', orderMeta.lockKey);
+              return res.json({ ok: true, paid: true, status: 'PAID' });
+            }
+          } catch (_) {}
+        }
+        if (status !== 'expired' && Number(orderMeta.expiresAtMs || 0) > Date.now()) {
+          return res.status(409).json({
+            ok: false,
+            lockedPending: true,
+            status: 'PENDING',
+            expiresAtMs: orderMeta.expiresAtMs,
+            error: 'Kode QRIS masih aktif dalam masa berlaku 15 menit dan tidak dapat diganti sebelum kedaluwarsa.'
+          });
         }
         await ref.update({
           status,
           cancelReason: reason,
           updatedAt: FV ? FV.serverTimestamp() : new Date()
         });
+        await releaseLockDoc('checkout_locks', orderMeta.lockKey);
       } else {
         await ref.set({
           orderId,
@@ -420,6 +716,21 @@ async function handleCancel(req, res, raw) {
     return res.json({ ok: true, status: targetStatus.toUpperCase() });
   }
 
+  const chk = await settle(inv.orderId).catch(() => ({ paid: false }));
+  if (chk && chk.paid) {
+    return res.json({ ok: true, paid: true, status: 'PAID', orderId: inv.orderId });
+  }
+
+  if (targetStatus !== 'expired' && Number(inv.expiresAtMs || 0) > Date.now()) {
+    return res.status(409).json({
+      ok: false,
+      lockedPending: true,
+      status: 'PENDING',
+      expiresAtMs: inv.expiresAtMs,
+      error: 'Tagihan QRIS masih aktif selama periode 15 menit. Tunggu batas waktu habis atau selesaikan pembayaran.'
+    });
+  }
+
   await db.doc('payments/' + inv.orderId).set({
     status: targetStatus,
     cancelReason: body.reason || 'Dibatalkan siswa',
@@ -457,8 +768,16 @@ function calculateFormAdminFee(baseAmount, feeMode = 'auto', feeValue = 0) {
 
 function buildFallbackQrisString(orderId, totalAmount) {
   const cleanId = String(orderId || 'FORM').replace(/[^a-zA-Z0-9]/g, '').slice(-15) || 'FORM01';
-  const amtStr = String(totalAmount);
-  return `00020101021226670016ID.CO.QRIS.WWW01189360099800000000000215CA${Date.now().toString().slice(-8)}52045812530336054${amtStr.length.toString().padStart(2, '0')}${amtStr}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG61055625262190115${cleanId}6304ABCD`;
+  const amtNum = Math.max(0, Math.round(Number(totalAmount) || 0));
+  const amtStr = String(amtNum);
+  const tag01 = '01189360099800000000000215CA' + Date.now().toString().slice(-8);
+  const tag26Val = '0016ID.CO.QRIS.WWW' + tag01;
+  const tag26 = '26' + String(tag26Val.length).padStart(2, '0') + tag26Val;
+  const tag54 = amtNum > 0 ? ('54' + String(amtStr.length).padStart(2, '0') + amtStr) : '';
+  const tag62Sub = '01' + String(cleanId.length).padStart(2, '0') + cleanId;
+  const tag62 = '62' + String(tag62Sub.length).padStart(2, '0') + tag62Sub;
+  const body = `000201010212${tag26}520458125303360${tag54}5802ID5915CENDEKIA AKSARA6010TEMANGGUNG610556252${tag62}6304`;
+  return body + crc16ccitt(body);
 }
 
 async function getStaticMerchantQrFallback(formQrisImage = null) {
@@ -586,9 +905,145 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     return res.status(400).json({ error: 'Minimal transaksi QRIS Gateway adalah Rp 1.000.' });
   }
 
-  const orderId = body.orderId || `FRM-${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 899)}`;
   const responderName = String(body.responderName || 'Responden Formulir').slice(0, 80);
   const responderEmail = String(body.responderEmail || '').slice(0, 120);
+  const requestedOrderId = String(body.orderId || '').trim();
+  const identityKey = normalizeIdentityKey({
+    uid: body.uid,
+    email: responderEmail,
+    clientSessionId: body.clientSessionId,
+    orderId: requestedOrderId
+  });
+  const formLockKey = (slug && identityKey) ? makeLockKey(['form', slug, identityKey]) : '';
+
+  let existingFormOrder = null;
+  if (db) {
+    try {
+      if (formLockKey) {
+        const lSnap = await db.doc('form_payment_locks/' + formLockKey).get();
+        if (lSnap.exists && lSnap.data()?.orderId) {
+          const fOrdSnap = await db.doc('form_payments/' + lSnap.data().orderId).get();
+          if (fOrdSnap.exists) existingFormOrder = fOrdSnap.data();
+        }
+      }
+      if (!existingFormOrder && requestedOrderId) {
+        const fOrdSnap = await db.doc('form_payments/' + requestedOrderId).get();
+        if (fOrdSnap.exists) existingFormOrder = fOrdSnap.data();
+      }
+    } catch (e) {
+      console.warn('Read form_payment_locks warn:', e.message);
+    }
+  }
+
+  if (existingFormOrder) {
+    const fNorm = normalizePayStatus(existingFormOrder.status);
+    if (fNorm === 'paid' || existingFormOrder.status === 'paid_fallback') {
+      await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
+      return res.json({
+        ok: true,
+        paid: true,
+        status: existingFormOrder.status.toUpperCase(),
+        resumed: true,
+        mode: existingFormOrder.mode || 'gateway',
+        orderId: existingFormOrder.orderId,
+        gatewayId: existingFormOrder.gatewayId,
+        baseAmount: existingFormOrder.baseAmount || 0,
+        itemsTotal: existingFormOrder.itemsTotal || 0,
+        lineItems: existingFormOrder.lineItems || lineItems,
+        adminFee: existingFormOrder.adminFee || 0,
+        subtotal: existingFormOrder.subtotal || 0,
+        uniqueCode: existingFormOrder.uniqueCode || 0,
+        totalAmount: existingFormOrder.amount,
+        amount: existingFormOrder.amount,
+        qrImage: existingFormOrder.qrImage,
+        qrString: existingFormOrder.qrString,
+        fallbackStaticQrImage,
+        expiresAtMs: existingFormOrder.expiresAtMs,
+        createdAtMs: existingFormOrder.createdAtMs,
+        label: existingFormOrder.formTitle || formTitle
+      });
+    }
+
+    if (fNorm === 'pending') {
+      const gId = existingFormOrder.gatewayId;
+      if (gId && process.env.KASKUY_API_KEY && !String(gId).startsWith('SIM-')) {
+        try {
+          const st = await gwStatus(gId);
+          const norm = normalizePayStatus(st.status);
+          if (st.paid || norm === 'paid') {
+            await db.doc('form_payments/' + existingFormOrder.orderId).set({
+              status: 'paid',
+              paidAtMs: Date.now(),
+              paidAt: FV ? FV.serverTimestamp() : new Date()
+            }, { merge: true }).catch(() => {});
+            await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
+            return res.json({
+              ok: true,
+              paid: true,
+              status: 'PAID',
+              resumed: true,
+              mode: 'gateway',
+              orderId: existingFormOrder.orderId,
+              gatewayId: existingFormOrder.gatewayId,
+              baseAmount: existingFormOrder.baseAmount || 0,
+              itemsTotal: existingFormOrder.itemsTotal || 0,
+              lineItems: existingFormOrder.lineItems || lineItems,
+              adminFee: existingFormOrder.adminFee || 0,
+              subtotal: existingFormOrder.subtotal || 0,
+              uniqueCode: existingFormOrder.uniqueCode || 0,
+              totalAmount: st.amount || existingFormOrder.amount,
+              amount: st.amount || existingFormOrder.amount,
+              expiresAtMs: existingFormOrder.expiresAtMs,
+              createdAtMs: existingFormOrder.createdAtMs,
+              label: existingFormOrder.formTitle || formTitle
+            });
+          }
+          if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
+            await db.doc('form_payments/' + existingFormOrder.orderId).set({ status: norm, updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+            await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
+            existingFormOrder = null;
+          }
+        } catch (err) {
+          console.warn('Kaskuy pre-check on create-form warn:', err.message);
+        }
+      }
+
+      if (existingFormOrder && Number(existingFormOrder.expiresAtMs) > Date.now()) {
+        return res.json({
+          ok: true,
+          resumed: true,
+          lockedPending: true,
+          mode: existingFormOrder.mode || 'gateway',
+          orderId: existingFormOrder.orderId,
+          gatewayId: existingFormOrder.gatewayId,
+          baseAmount: existingFormOrder.baseAmount || 0,
+          itemsTotal: existingFormOrder.itemsTotal || 0,
+          lineItems: existingFormOrder.lineItems || lineItems,
+          adminFee: existingFormOrder.adminFee || 0,
+          subtotal: existingFormOrder.subtotal || 0,
+          uniqueCode: existingFormOrder.uniqueCode || 0,
+          totalAmount: existingFormOrder.amount,
+          amount: existingFormOrder.amount,
+          qrImage: existingFormOrder.qrImage,
+          qrString: existingFormOrder.qrString,
+          fallbackStaticQrImage,
+          expiresAtMs: existingFormOrder.expiresAtMs,
+          createdAtMs: existingFormOrder.createdAtMs || (Number(existingFormOrder.expiresAtMs) - QR_LOCK_MS),
+          label: existingFormOrder.formTitle || formTitle
+        });
+      }
+
+      if (existingFormOrder && Number(existingFormOrder.expiresAtMs) <= Date.now()) {
+        await db.doc('form_payments/' + existingFormOrder.orderId).set({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+        await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
+      }
+    }
+  }
+
+  const nowMs = Date.now();
+  const orderId = (requestedOrderId && !existingFormOrder)
+    ? requestedOrderId
+    : `FRM-${nowMs.toString().slice(-6)}-${Math.floor(100 + Math.random() * 899)}`;
   const itemSummaryNote = lineItems.length ? ` - ${lineItems.map(li => `${li.qty}x ${li.itemName}`).join(', ')}` : '';
   const cleanDesc = (`${formTitle}${itemSummaryNote}`).replace(/[^a-zA-Z0-9 .,:()/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 48) || 'Pembayaran Formulir';
 
@@ -604,27 +1059,30 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
       console.warn('Gateway form payment failed, falling back to verified merchant QRIS image:', gwErr.message);
       mode = 'fallback_static';
       inv = {
-        gatewayId: 'SIM-FRM-' + Date.now(),
+        gatewayId: 'SIM-FRM-' + nowMs,
         qrString: null,
         qrImage: fallbackStaticQrImage || null,
         amount: subtotal,
-        expiresAtMs: Date.now() + 20 * 60 * 1000
+        expiresAtMs: nowMs + QR_LOCK_MS,
+        createdAtMs: nowMs
       };
     }
   } else {
     mode = 'fallback_static';
     inv = {
-      gatewayId: 'SIM-FRM-' + Date.now(),
+      gatewayId: 'SIM-FRM-' + nowMs,
       qrString: null,
       qrImage: fallbackStaticQrImage || null,
       amount: subtotal,
-      expiresAtMs: Date.now() + 20 * 60 * 1000
+      expiresAtMs: nowMs + QR_LOCK_MS,
+      createdAtMs: nowMs
     };
   }
 
   const record = {
     orderId,
     gatewayId: inv.gatewayId,
+    lockKey: formLockKey,
     mode,
     slug,
     formTitle,
@@ -642,13 +1100,23 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     responderEmail,
     status: 'pending',
     source: 'formulir',
-    createdAtMs: Date.now(),
+    createdAtMs: inv.createdAtMs || nowMs,
     createdAt: FV ? FV.serverTimestamp() : new Date()
   };
 
   if (db) {
     try {
       await db.doc('form_payments/' + orderId).set(record);
+      if (formLockKey) {
+        await db.doc('form_payment_locks/' + formLockKey).set({
+          orderId,
+          status: 'pending',
+          expiresAtMs: inv.expiresAtMs,
+          createdAtMs: record.createdAtMs,
+          amount: inv.amount,
+          updatedAt: FV ? FV.serverTimestamp() : new Date()
+        });
+      }
       await recordPaymentNotification(orderId, 'pending', {
         packageName: `Formulir: ${formTitle}${itemSummaryNote ? ` (${lineItems.map(x => `${x.qty}x ${x.itemName}`).join(', ')})` : ''}`.slice(0, 120),
         userName: responderName,
@@ -678,6 +1146,7 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     qrString: inv.qrString,
     fallbackStaticQrImage,
     expiresAtMs: inv.expiresAtMs,
+    createdAtMs: record.createdAtMs,
     label: formTitle
   });
 }
@@ -720,6 +1189,7 @@ async function handleCheckFormPayment(req, res, raw) {
             paidAtMs: Date.now(),
             paidAt: FV ? FV.serverTimestamp() : new Date()
           }, { merge: true }).catch(() => {});
+          await releaseLockDoc('form_payment_locks', existing?.lockKey);
           await recordPaymentNotification(orderId, 'paid', {
             packageName: `Formulir: ${existing?.formTitle || ''}`,
             userName: existing?.responderName || 'Responden',
@@ -733,6 +1203,7 @@ async function handleCheckFormPayment(req, res, raw) {
       if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
         if (db && orderId) {
           await db.doc('form_payments/' + orderId).set({ status: norm, updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+          await releaseLockDoc('form_payment_locks', existing?.lockKey);
         }
         return res.json({ paid: false, status: norm.toUpperCase(), amount: st.amount || existing?.amount });
       }
@@ -745,6 +1216,7 @@ async function handleCheckFormPayment(req, res, raw) {
   if (existing && existing.expiresAtMs && Date.now() > Number(existing.expiresAtMs)) {
     if (db && orderId) {
       await db.doc('form_payments/' + orderId).set({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+      await releaseLockDoc('form_payment_locks', existing.lockKey);
     }
     return res.json({ paid: false, status: 'EXPIRED', amount: existing.amount });
   }
@@ -801,6 +1273,7 @@ async function handleFallbackFormPayment(req, res, raw) {
         paidAt: FV ? FV.serverTimestamp() : new Date(),
         updatedAt: FV ? FV.serverTimestamp() : new Date()
       }, { merge: true });
+      await releaseLockDoc('form_payment_locks', existing?.lockKey);
       await recordPaymentNotification(orderId, 'paid', {
         packageName: `Formulir (Fallback): ${existing?.formTitle || slug || orderId}`,
         userName: existing?.responderName || body.responderName || 'Responden',
@@ -832,6 +1305,7 @@ async function settle(orderId) {
         const normC = normalizePayStatus(st.status);
         if (st.paid || normC === 'paid') {
           await cRef.update({ status: 'paid', paidAt: FV.serverTimestamp() });
+          await releaseLockDoc('checkout_locks', c.lockKey);
           await recordPaymentNotification(orderId, 'paid', {
             packageName: c.packageName, userName: c.userName, userEmail: c.userEmail, userPhone: c.userPhone, amount: c.amount, source: 'checkout'
           });
@@ -839,6 +1313,7 @@ async function settle(orderId) {
         }
         if (normC === 'expired' || normC === 'failed' || normC === 'cancelled') {
           await cRef.update({ status: normC, updatedAt: FV.serverTimestamp() });
+          await releaseLockDoc('checkout_locks', c.lockKey);
           await recordPaymentNotification(orderId, normC, {
             packageName: c.packageName, userName: c.userName, userEmail: c.userEmail, amount: c.amount, source: 'checkout'
           });
@@ -856,6 +1331,7 @@ async function settle(orderId) {
         const normF = normalizePayStatus(st.status);
         if (st.paid || normF === 'paid') {
           await fRef.set({ status: 'paid', paidAtMs: Date.now(), paidAt: FV.serverTimestamp() }, { merge: true });
+          await releaseLockDoc('form_payment_locks', f.lockKey);
           await recordPaymentNotification(orderId, 'paid', {
             packageName: `Formulir: ${f.formTitle || f.slug}`, userName: f.responderName, userEmail: f.responderEmail, amount: f.amount, source: 'formulir'
           });
@@ -863,6 +1339,7 @@ async function settle(orderId) {
         }
         if (normF === 'expired' || normF === 'failed' || normF === 'cancelled') {
           await fRef.set({ status: normF, updatedAt: FV.serverTimestamp() }, { merge: true });
+          await releaseLockDoc('form_payment_locks', f.lockKey);
           await recordPaymentNotification(orderId, normF, {
             packageName: `Formulir: ${f.formTitle || f.slug}`, userName: f.responderName, userEmail: f.responderEmail, amount: f.amount, source: 'formulir'
           });
@@ -874,7 +1351,19 @@ async function settle(orderId) {
     return { error: 'order tidak dikenal', code: 404 };
   }
 
-  if (p.status === 'paid') return { paid: true };
+  if (p.status === 'paid') return { paid: true, status: 'PAID' };
+  if (!p.gatewayId || String(p.gatewayId).startsWith('SIM-') || !process.env.KASKUY_API_KEY) {
+    if (p.expiresAtMs && Date.now() > Number(p.expiresAtMs)) {
+      await pRef.set({ status: 'expired', updatedAt: FV.serverTimestamp() }, { merge: true }).catch(() => {});
+      await db.doc('users/' + p.uid).update({
+        pendingInvoice: FV.delete(),
+        paymentStatus: 'expired',
+        sem3_paymentStatus: 'expired'
+      }).catch(() => {});
+      return { paid: false, status: 'EXPIRED' };
+    }
+    return { paid: false, status: 'PENDING' };
+  }
 
   const st = await gwStatus(p.gatewayId);
   const normStatus = normalizePayStatus(st.status);

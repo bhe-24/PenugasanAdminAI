@@ -171,14 +171,16 @@
         </div>
     </div>
 
-    <!-- MODAL QRIS (TIDAK BISA DITUTUP) -->
+    <!-- MODAL QRIS -->
     <div id="modal-qris" class="modal-overlay">
         <div class="modal-box" style="padding: 35px 25px;">
+            <button class="close-modal" onclick="closeQrisModalSafely()" aria-label="Tutup">&times;</button>
             <h3 class="modal-h3" id="qris-header">Menyiapkan Pembayaran</h3>
-            <p id="qris-title" style="font-size:0.9rem; color:#64748b; margin-bottom:5px;">-</p>
-            <p id="qris-amount" style="font-size:1.8rem; font-weight:800; color:#1e293b; margin:0 0 20px 0;">Rp -</p>
+            <p id="qris-title" style="font-size:0.9rem; color:#64748b; margin-bottom:4px;">-</p>
+            <p id="qris-orderid" style="font-size:0.75rem; color:#64748b; font-family:monospace; margin:0 0 4px 0;"></p>
+            <p id="qris-amount" style="font-size:1.8rem; font-weight:800; color:#1e293b; margin:0 0 14px 0;">Rp -</p>
             
-            <div style="position: relative; width: fit-content; margin: 0 auto 20px auto;">
+            <div style="position: relative; width: fit-content; margin: 0 auto 12px auto;">
                 <img id="qris-image" src="" style="width:250px; height:250px; border-radius:12px; border:2px solid #e2e8f0; padding:10px;" crossorigin="anonymous">
                 
                 <div id="qris-success-mark" style="position: absolute; top:0; left:0; width:100%; height:100%; background:rgba(255,255,255,0.95); border-radius:12px; display:none; flex-direction:column; justify-content:center; align-items:center;">
@@ -188,10 +190,20 @@
                     <h4 style="margin:0; color:#166534; font-size:1.2rem;">LUNAS</h4>
                 </div>
             </div>
+            <p id="qris-timer" style="font-size:0.86rem; font-weight:700; color:#b45309; margin:0 0 10px;"></p>
+            <div id="qris-lock-note" style="font-size:0.76rem; color:#1e3a8a; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:8px 10px; margin-bottom:14px; line-height:1.4;">
+                Nominal &amp; kode QRIS ini <b>dikunci 15 menit</b> (tidak berubah saat di-refresh) hingga pembayaran selesai atau waktu habis.
+            </div>
             
             <div id="qris-controls">
-                <button id="btn-download-qris" class="btn-action btn-pay" onclick="downloadQRISPoster()" style="margin-bottom:15px; background: linear-gradient(135deg, #003366, #001f3f);">
+                <button id="btn-download-qris" class="btn-action btn-pay" onclick="downloadQRISPoster()" style="margin-bottom:10px; background: linear-gradient(135deg, #003366, #001f3f);">
                     <i class="fa-solid fa-download"></i> Unduh Poster QRIS
+                </button>
+                <button type="button" id="btn-check-qris" class="btn-action" onclick="checkLegacyPaymentNow(false)" style="margin-bottom:10px; background:#dcfce7; color:#15803d; border:1px solid #86efac;">
+                    <i class="fa-solid fa-circle-check"></i> Saya Sudah Bayar / Cek Gateway
+                </button>
+                <button type="button" id="btn-retry-qris" onclick="retryExpiredLegacyPayment()" disabled class="btn-action" style="margin-bottom:10px; background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;">
+                    <i class="fa-solid fa-lock"></i> QR Baru Terkunci (15 Menit)
                 </button>
                 
                 <div style="font-size:0.85rem; color:#64748b; font-weight:600; background: #f8fafc; padding: 10px; border-radius: 8px; border: 1px solid #e2e8f0;">
@@ -268,7 +280,48 @@
 
         let currentUser = null;
         let unsubscribePayment = null;
+        let legacyTimerId = null;
+        let legacyPollId = null;
+        let activeLegacyInv = null;
         window.currentPaymentContext = isWithdrawal ? 'withdrawal' : 'regular';
+
+        function getLegacySid() {
+            const k = 'cendekia_browser_sid';
+            let sid = localStorage.getItem(k);
+            if (!sid) {
+                sid = 'sid-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                localStorage.setItem(k, sid);
+            }
+            return sid;
+        }
+
+        function getLegacyStoreKey() {
+            return 'cendekia_legacy_pembayaran_v1:' + (currentUser?.uid || 'anon') + ':' + window.currentPaymentContext;
+        }
+
+        function loadLegacyInv() {
+            try {
+                const raw = localStorage.getItem(getLegacyStoreKey());
+                if (raw) return JSON.parse(raw);
+            } catch (_) {}
+            return (currentUser && currentUser.pendingInvoice && currentUser.pendingInvoice.orderId)
+                ? currentUser.pendingInvoice
+                : null;
+        }
+
+        function saveLegacyInv(inv) {
+            activeLegacyInv = inv;
+            try { localStorage.setItem(getLegacyStoreKey(), JSON.stringify(inv)); } catch (_) {}
+        }
+
+        function clearLegacyInv() {
+            activeLegacyInv = null;
+            try { localStorage.removeItem(getLegacyStoreKey()); } catch (_) {}
+        }
+
+        window.closeQrisModalSafely = () => {
+            document.getElementById('modal-qris').classList.remove('active');
+        };
 
         window.showCustomModal = (type, title, message) => {
             const modal = document.getElementById('modal-notification');
@@ -411,44 +464,205 @@
             };
         };
 
+        function openLegacyQrisModal(inv) {
+            if (!inv) return;
+            activeLegacyInv = inv;
+            const finalAmount = Number(inv.totalAmount || inv.amount || 0);
+            document.getElementById('qris-amount').innerText = "Rp " + finalAmount.toLocaleString('id-ID');
+            document.getElementById('qris-title').innerText = inv.label || 'Pembayaran Tagihan';
+            if (document.getElementById('qris-orderid')) {
+                document.getElementById('qris-orderid').innerText = inv.orderId ? ('Invoice: ' + inv.orderId) : '';
+            }
+            document.getElementById('qris-header').innerText = 'Selesaikan Pembayaran QRIS';
+            const imgSrc = inv.qrImage
+                ? inv.qrImage
+                : `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(inv.qrString || '')}`;
+            document.getElementById('qris-image').src = imgSrc;
+            document.getElementById('modal-qris').classList.add('active');
+
+            const timerEl = document.getElementById('qris-timer');
+            const retryBtn = document.getElementById('btn-retry-qris');
+            const lockNote = document.getElementById('qris-lock-note');
+            clearInterval(legacyTimerId);
+
+            const tick = () => {
+                const s = Math.max(0, Math.floor((Number(inv.expiresAtMs || 0) - Date.now()) / 1000));
+                if (timerEl) {
+                    timerEl.innerText = s
+                        ? `Berlaku ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+                        : 'QR kedaluwarsa (15 menit habis). Anda sekarang bisa membuat kode baru.';
+                }
+                if (retryBtn) {
+                    if (s > 0) {
+                        const remMin = Math.max(1, Math.ceil(s / 60));
+                        retryBtn.disabled = true;
+                        retryBtn.style.cssText = 'margin-bottom:10px; background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;';
+                        retryBtn.innerHTML = `<i class="fa-solid fa-lock"></i> QR Baru Terkunci (${remMin} mnt)`;
+                    } else {
+                        retryBtn.disabled = false;
+                        retryBtn.style.cssText = 'margin-bottom:10px; background:#003366; color:#ffffff; border:1px solid #003366; cursor:pointer;';
+                        retryBtn.innerHTML = '<i class="fa-solid fa-rotate"></i> Kedaluwarsa • Buat Tagihan Baru';
+                    }
+                }
+                if (lockNote) {
+                    if (s > 0) {
+                        lockNote.style.background = '#eff6ff';
+                        lockNote.style.borderColor = '#bfdbfe';
+                        lockNote.style.color = '#1e3a8a';
+                        lockNote.innerHTML = 'Nominal &amp; kode QRIS ini <b>dikunci 15 menit</b> (tidak berubah saat di-refresh) hingga pembayaran selesai atau waktu habis.';
+                    } else {
+                        lockNote.style.background = '#fef2f2';
+                        lockNote.style.borderColor = '#fecaca';
+                        lockNote.style.color = '#991b1b';
+                        lockNote.innerHTML = 'Waktu 15 menit berakhir. Klik <b>Kedaluwarsa • Buat Tagihan Baru</b> untuk membuat kode QR baru.';
+                    }
+                }
+                if (!s) clearInterval(legacyTimerId);
+            };
+            tick();
+            legacyTimerId = setInterval(tick, 1000);
+        }
+
+        window.checkLegacyPaymentNow = async (silent = false) => {
+            const inv = activeLegacyInv || loadLegacyInv();
+            if (!inv || !inv.orderId) return false;
+            try {
+                const res = await fetch('/api/qris?action=check-checkout', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderId: inv.orderId, gatewayId: inv.gatewayId || '' })
+                });
+                const d = await res.json().catch(() => ({}));
+                const st = String(d.status || '').toUpperCase();
+                if (d.paid || st === 'PAID') {
+                    if (!isWithdrawal) {
+                        try {
+                            await updateDoc(doc(db, 'users', currentUser.uid), {
+                                paymentStatus: 'verified',
+                                statusPembayaran: 'Lunas',
+                                pendingAmount: 0
+                            });
+                        } catch (_) {}
+                    }
+                    handlePaymentSuccess();
+                    return true;
+                }
+                if (st === 'EXPIRED' || st === 'CANCELLED' || st === 'FAILED') {
+                    clearLegacyInv();
+                    if (!silent) {
+                        showCustomModal('info', 'Tagihan ' + st, `Status tagihan ${inv.orderId} adalah ${st}. Silakan buat tagihan baru.`);
+                    }
+                    return false;
+                }
+                if (!silent) {
+                    showCustomModal('info', 'Menunggu Pembayaran', `Transfer tepat sebesar Rp ${Number(inv.totalAmount || inv.amount || 0).toLocaleString('id-ID')}. Sistem otomatis memverifikasi setelah transfer masuk.`);
+                }
+            } catch (_) {
+                if (!silent) showCustomModal('error', 'Gagal Cek', 'Gangguan koneksi sementara.');
+            }
+            return false;
+        };
+
+        window.retryExpiredLegacyPayment = async () => {
+            const inv = activeLegacyInv || loadLegacyInv();
+            if (inv && inv.expiresAtMs && Date.now() < Number(inv.expiresAtMs)) {
+                const remMin = Math.max(1, Math.ceil((Number(inv.expiresAtMs) - Date.now()) / 60000));
+                showCustomModal('info', 'Terkunci 15 Menit', `Anda masih memiliki tagihan aktif (~${remMin} menit tersisa).`);
+                return;
+            }
+            const baseAmt = Number(inv?.baseAmount || inv?.amount || 0);
+            const lbl = inv?.label || 'Pembayaran Tagihan';
+            clearLegacyInv();
+            await updateDoc(doc(db, 'users', currentUser.uid), { paymentStatus: 'unpaid', pendingInvoice: null }).catch(() => {});
+            window.closeQrisModalSafely();
+            if (baseAmt > 0) await window.showQRIS(baseAmt, lbl);
+            else location.reload();
+        };
+
+        function startLegacyPolling() {
+            clearInterval(legacyPollId);
+            legacyPollId = setInterval(() => {
+                if (document.hidden) return;
+                window.checkLegacyPaymentNow(true);
+            }, 10000);
+        }
+
+        window.reopenLegacyPayment = () => {
+            const inv = activeLegacyInv || loadLegacyInv();
+            if (inv) openLegacyQrisModal(inv);
+        };
+
         window.showQRIS = async (amount, label) => {
-            if (!currentUser) return; 
+            if (!currentUser) return;
             document.getElementById('modal-loading').classList.add('active');
 
             try {
-                const response = await fetch('https://cendekia-aksara.vercel.app/api/create-qris', { 
+                const existing = loadLegacyInv();
+                if (existing && existing.orderId && Number(existing.expiresAtMs || 0) > Date.now()) {
+                    const paidAlready = await window.checkLegacyPaymentNow(true);
+                    if (paidAlready) {
+                        document.getElementById('modal-loading').classList.remove('active');
+                        return;
+                    }
+                    document.getElementById('modal-loading').classList.remove('active');
+                    openLegacyQrisModal(existing);
+                    setWaitingUI();
+                    startLegacyPolling();
+                    return;
+                }
+
+                const response = await fetch('/api/qris?action=create-checkout', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        paymentAmount: amount,
-                        productDetails: label,
                         uid: currentUser.uid,
-                        customerDetail: {
-                            name: currentUser.name || "Siswa Cendekia Aksara",
-                            email: currentUser.email || "siswa@cendekiaaksara.com",
-                            phone: currentUser.phone || "08123456789"
-                        }
+                        clientSessionId: getLegacySid(),
+                        amount,
+                        packageName: label,
+                        userName: currentUser.name || 'Siswa Cendekia Aksara',
+                        userEmail: currentUser.email || 'siswa@cendekiaaksara.com',
+                        userPhone: currentUser.phone || '08123456789'
                     })
                 });
 
                 const data = await response.json();
-                if (!data.success) throw new Error(data.message || "Gagal membuat kode QRIS.");
+                if (!response.ok || !data.ok) throw new Error(data.error || 'Gagal membuat kode QRIS.');
 
-                await updateDoc(doc(db, 'users', currentUser.uid), { 
-                    paymentStatus: 'waiting', 
-                    pendingAmount: amount 
+                const finalAmount = Number(data.totalAmount || data.amount || amount);
+                const invObj = {
+                    orderId: data.orderId,
+                    gatewayId: data.gatewayId || '',
+                    baseAmount: amount,
+                    uniqueCode: Number(data.uniqueCode || 0),
+                    totalAmount: finalAmount,
+                    amount: finalAmount,
+                    label,
+                    qrImage: data.qrImage || '',
+                    qrString: data.qrString || '',
+                    expiresAtMs: Number(data.expiresAtMs || (Date.now() + 15 * 60 * 1000))
+                };
+
+                if (data.paid === true) {
+                    saveLegacyInv(invObj);
+                    document.getElementById('modal-loading').classList.remove('active');
+                    handlePaymentSuccess();
+                    return;
+                }
+
+                saveLegacyInv(invObj);
+                await updateDoc(doc(db, 'users', currentUser.uid), {
+                    paymentStatus: 'waiting',
+                    pendingAmount: finalAmount,
+                    pendingInvoice: invObj
                 });
 
-                document.getElementById('qris-amount').innerText = "Rp " + amount.toLocaleString('id-ID');
-                document.getElementById('qris-title').innerText = label;
-                document.getElementById('qris-header').innerText = 'Menyiapkan Pembayaran';
-                document.getElementById('qris-image').src = `https://quickchart.io/qr?text=${encodeURIComponent(data.qrString)}&size=300&margin=1`;
-
                 document.getElementById('modal-loading').classList.remove('active');
-                document.getElementById('modal-qris').classList.add('active');
+                openLegacyQrisModal(invObj);
+                setWaitingUI();
+                startLegacyPolling();
 
                 if (unsubscribePayment) unsubscribePayment();
-                unsubscribePayment = onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
+                unsubscribePayment = onSnapshot(doc(db, 'users', currentUser.uid), (docSnap) => {
                     const snapData = docSnap.data();
                     if (snapData && (snapData.paymentStatus === 'verified' || snapData.statusPembayaran === 'Lunas')) {
                         if (unsubscribePayment) unsubscribePayment();
@@ -456,7 +670,7 @@
                     }
                 });
 
-            } catch(e) {
+            } catch (e) {
                 console.error(e);
                 document.getElementById('modal-loading').classList.remove('active');
                 showCustomModal('error', 'Gagal', 'Sistem pembayaran sedang gangguan: ' + e.message);
@@ -464,6 +678,9 @@
         };
 
         function handlePaymentSuccess() {
+            clearInterval(legacyTimerId);
+            clearInterval(legacyPollId);
+            clearLegacyInv();
             if (window.currentPaymentContext === 'withdrawal') {
                 updateDoc(doc(db, 'users', currentUser.uid), {
                     withdrawalPenaltyPaid: true,
@@ -501,6 +718,14 @@
                 if (isWithdrawal) {
                     renderData(currentUser, sem);
                     if (currentUser.paymentStatus === 'waiting' && !currentUser.withdrawalPenaltyPaid) {
+                        const existing = loadLegacyInv();
+                        if (existing) {
+                            await window.checkLegacyPaymentNow(true);
+                            if (Number(existing.expiresAtMs || 0) > Date.now()) {
+                                openLegacyQrisModal(existing);
+                                startLegacyPolling();
+                            }
+                        }
                         onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
                             const data = docSnap.data();
                             if (data && (data.paymentStatus === 'verified' || data.statusPembayaran === 'Lunas') && data.withdrawalPenaltyPaid) {
@@ -512,6 +737,14 @@
                     renderData(currentUser, sem);
                     if (currentUser.paymentStatus === 'waiting' && currentUser.statusPembayaran !== 'Lunas') {
                         setWaitingUI();
+                        const existing = loadLegacyInv();
+                        if (existing) {
+                            const paid = await window.checkLegacyPaymentNow(true);
+                            if (!paid && Number(existing.expiresAtMs || 0) > Date.now()) {
+                                openLegacyQrisModal(existing);
+                                startLegacyPolling();
+                            }
+                        }
                         onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
                             const data = docSnap.data();
                             if (data && (data.paymentStatus === 'verified' || data.statusPembayaran === 'Lunas')) {
@@ -526,13 +759,17 @@
         function setWaitingUI() {
             const badge = document.getElementById('status-badge');
             const actionArea = document.getElementById('action-area');
+            const existing = loadLegacyInv();
+            const hasActiveQr = !!(existing && Number(existing.expiresAtMs || 0) > Date.now());
+            const remMin = hasActiveQr ? Math.max(1, Math.ceil((Number(existing.expiresAtMs) - Date.now()) / 60000)) : 0;
             if(badge) { badge.className = 'status-badge st-waiting'; badge.innerHTML = '<i class="fa-solid fa-clock"></i> MENUNGGU PEMBAYARAN'; }
             if(actionArea) { 
                 actionArea.innerHTML = `
                 <div style="text-align:center; padding:20px; background:#f8fafc; border-radius:12px; border:1px solid #e2e8f0;">
-                    <p style="margin:0 0 15px 0; font-size:0.95rem; font-weight:600; color:#475569;">Anda memiliki tagihan yang sedang tertunda.</p>
-                    <button onclick="location.reload()" class="btn-action btn-pay" style="margin-bottom:10px;"><i class="fa-solid fa-rotate"></i> Cek Status Terkini</button>
-                    <p style="margin:0; font-size:0.75rem; color:#ef4444;">*Jika jendela scan QRIS tertutup secara tidak sengaja, harap hubungi Admin.</p>
+                    <p style="margin:0 0 12px 0; font-size:0.95rem; font-weight:600; color:#475569;">Tagihan aktif dikunci 15 menit (${existing?.orderId || 'QRIS'}).</p>
+                    ${existing ? `<button onclick="reopenLegacyPayment()" class="btn-action btn-pay" style="margin-bottom:10px; background:#0ea5e9;"><i class="fa-solid fa-qrcode"></i> Lihat Kode QRIS (${hasActiveQr ? 'Sisa ' + remMin + ' mnt' : 'Kedaluwarsa'})</button>` : ''}
+                    <button onclick="checkLegacyPaymentNow(false)" class="btn-action btn-pay" style="margin-bottom:10px;"><i class="fa-solid fa-circle-check"></i> Cek Status Gateway</button>
+                    ${existing && !hasActiveQr ? `<button onclick="retryExpiredLegacyPayment()" class="btn-action" style="background:#003366; color:#fff;"><i class="fa-solid fa-rotate"></i> Kedaluwarsa • Buat Tagihan Baru</button>` : ''}
                 </div>
                 `; 
             }

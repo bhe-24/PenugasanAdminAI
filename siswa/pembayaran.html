@@ -182,17 +182,25 @@
     <div id="modal-qris" class="modal-overlay">
         <div class="modal-box">
             <button class="close-modal" onclick="closeAllModals()">&times;</button>
-            <h3 style="margin:0 0 10px 0; color:var(--primary); font-size:1.3rem;">Scan QRIS</h3>
-            <p id="qris-title" style="font-size:0.85rem; color:#64748b; margin-bottom:5px;">Denda Pengunduran Diri</p>
-            <p id="qris-amount" style="font-size:1.5rem; font-weight:800; color:#1e293b; margin:0 0 15px 0;">Rp -</p>
+            <h3 style="margin:0 0 6px 0; color:var(--primary); font-size:1.3rem;">Scan QRIS</h3>
+            <p id="qris-title" style="font-size:0.85rem; color:#64748b; margin-bottom:4px;">Denda Pengunduran Diri</p>
+            <p id="qris-orderid" style="font-size:0.72rem; color:#64748b; font-family:monospace; margin:0 0 4px 0;"></p>
+            <p id="qris-amount" style="font-size:1.5rem; font-weight:800; color:#1e293b; margin:0 0 12px 0;">Rp -</p>
             
-            <img src="data:image/png;base64,PLACEHOLDER_QRIS_IMAGE" style="width:100%; border-radius:12px; border:2px solid #eee; margin-bottom:15px;" alt="QRIS Payment">
+            <img id="qris-image" src="" style="width:230px; max-width:100%; border-radius:12px; border:2px solid #eee; margin:0 auto 10px; display:block;" alt="QRIS Payment">
+            <p id="qris-timer" style="font-size:0.84rem; font-weight:700; color:#b45309; margin:0 0 10px;"></p>
+            <div id="qris-lock-note" style="font-size:0.74rem; color:#1e3a8a; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:8px 10px; margin-bottom:12px; line-height:1.4;">
+                Nominal &amp; kode QRIS ini <b>dikunci 15 menit</b> (tetap sama saat di-refresh) hingga dibayar atau waktu habis.
+            </div>
             
-            <p class="modal-p" style="font-size:0.85rem; margin-bottom: 15px; font-weight: 600; color: #d97706;">
-                Transfer TEPAT sesuai nominal di atas.<br>Verifikasi otomatis dalam 1 menit.
+            <p class="modal-p" style="font-size:0.84rem; margin-bottom: 12px; font-weight: 600; color: #d97706;">
+                Transfer TEPAT sesuai nominal di atas.<br>Verifikasi otomatis oleh Gateway KasKuy.
             </p>
-            <button class="btn-action btn-waiting" style="cursor: default; opacity: 0.7;">
-                <i class="fa-solid fa-hourglass-half"></i> Sistem Mengecek Otomatis
+            <button type="button" onclick="checkSiswaQrisNow(false)" class="btn-action btn-pay" style="margin-bottom:8px;">
+                <i class="fa-solid fa-circle-check"></i> Saya Sudah Bayar / Cek Gateway
+            </button>
+            <button type="button" id="btn-retry-qris" onclick="retryExpiredSiswaQris()" disabled class="btn-action" style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;">
+                <i class="fa-solid fa-lock"></i> QR Baru Terkunci (15 Menit)
             </button>
         </div>
     </div>
@@ -252,6 +260,102 @@
 
         let currentUser = null;
         let unsubscribePayment = null;
+        let siswaTimerId = null;
+        let siswaPollId = null;
+        let activeSiswaInv = null;
+
+        function getSiswaSid() {
+            const k = 'cendekia_browser_sid';
+            let sid = localStorage.getItem(k);
+            if (!sid) {
+                sid = 'sid-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                localStorage.setItem(k, sid);
+            }
+            return sid;
+        }
+
+        function getSiswaLockKey(fieldStatus) {
+            return 'cendekia_siswa_pay_v1:' + (currentUser?.uid || 'anon') + ':' + String(fieldStatus || 'default');
+        }
+
+        function loadSiswaInv(fieldStatus) {
+            try {
+                const raw = localStorage.getItem(getSiswaLockKey(fieldStatus));
+                if (raw) return JSON.parse(raw);
+            } catch (_) {}
+            return (currentUser && currentUser.pendingInvoice && currentUser.pendingInvoice.orderId)
+                ? currentUser.pendingInvoice
+                : null;
+        }
+
+        function saveSiswaInv(fieldStatus, inv) {
+            activeSiswaInv = { ...inv, fieldStatus };
+            try { localStorage.setItem(getSiswaLockKey(fieldStatus), JSON.stringify(activeSiswaInv)); } catch (_) {}
+        }
+
+        function clearSiswaInv(fieldStatus) {
+            activeSiswaInv = null;
+            try { localStorage.removeItem(getSiswaLockKey(fieldStatus)); } catch (_) {}
+        }
+
+        function openSiswaQrisModal(inv) {
+            if (!inv) return;
+            activeSiswaInv = inv;
+            const finalAmount = Number(inv.totalAmount || inv.amount || 0);
+            document.getElementById('qris-amount').innerText = "Rp " + finalAmount.toLocaleString('id-ID');
+            document.getElementById('qris-title').innerText = inv.label || 'Pembayaran';
+            if (document.getElementById('qris-orderid')) {
+                document.getElementById('qris-orderid').innerText = inv.orderId ? ('Invoice: ' + inv.orderId) : '';
+            }
+            const imgEl = document.getElementById('qris-image');
+            if (imgEl) {
+                imgEl.src = inv.qrImage
+                    ? inv.qrImage
+                    : `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(inv.qrString || '')}`;
+            }
+            document.getElementById('modal-qris').classList.add('active');
+
+            const timerEl = document.getElementById('qris-timer');
+            const retryBtn = document.getElementById('btn-retry-qris');
+            const lockNote = document.getElementById('qris-lock-note');
+            clearInterval(siswaTimerId);
+            const tick = () => {
+                const s = Math.max(0, Math.floor((Number(inv.expiresAtMs || 0) - Date.now()) / 1000));
+                if (timerEl) {
+                    timerEl.innerText = s
+                        ? `Berlaku ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
+                        : 'QR kedaluwarsa (15 menit habis). Anda bisa membuat kode QR baru.';
+                }
+                if (retryBtn) {
+                    if (s > 0) {
+                        const remMin = Math.max(1, Math.ceil(s / 60));
+                        retryBtn.disabled = true;
+                        retryBtn.style.cssText = 'background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; cursor:not-allowed;';
+                        retryBtn.innerHTML = `<i class="fa-solid fa-lock"></i> QR Baru Terkunci (${remMin} mnt)`;
+                    } else {
+                        retryBtn.disabled = false;
+                        retryBtn.style.cssText = 'background:#003366; color:#ffffff; border:1px solid #003366; cursor:pointer;';
+                        retryBtn.innerHTML = '<i class="fa-solid fa-rotate"></i> Kedaluwarsa • Buat QR Baru';
+                    }
+                }
+                if (lockNote) {
+                    if (s > 0) {
+                        lockNote.style.background = '#eff6ff';
+                        lockNote.style.borderColor = '#bfdbfe';
+                        lockNote.style.color = '#1e3a8a';
+                        lockNote.innerHTML = 'Nominal &amp; kode QRIS ini <b>dikunci 15 menit</b> (tetap sama saat di-refresh) hingga dibayar atau waktu habis.';
+                    } else {
+                        lockNote.style.background = '#fef2f2';
+                        lockNote.style.borderColor = '#fecaca';
+                        lockNote.style.color = '#991b1b';
+                        lockNote.innerHTML = 'Waktu 15 menit berakhir. Klik <b>Kedaluwarsa • Buat QR Baru</b> untuk membuat kode baru.';
+                    }
+                }
+                if (!s) clearInterval(siswaTimerId);
+            };
+            tick();
+            siswaTimerId = setInterval(tick, 1000);
+        }
 
         function tanggalIndo(d) {
             return d.toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
@@ -275,34 +379,148 @@
             modal.classList.add('active');
         };
 
+        window.checkSiswaQrisNow = async (silent = false) => {
+            const fieldStatus = isWithdrawal ? 'wd_paymentStatus' : 'paymentStatus';
+            const inv = activeSiswaInv || loadSiswaInv(fieldStatus);
+            if (!inv || !inv.orderId) return false;
+            try {
+                const res = await fetch('/api/qris?action=check-checkout', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderId: inv.orderId, gatewayId: inv.gatewayId || '' })
+                });
+                const d = await res.json().catch(() => ({}));
+                const st = String(d.status || '').toUpperCase();
+                if (d.paid || st === 'PAID') {
+                    try {
+                        const upd = {};
+                        upd[inv.fieldStatus || fieldStatus] = 'verified';
+                        if (!isWithdrawal) upd.statusPembayaran = 'Lunas';
+                        await updateDoc(doc(db, 'users', currentUser.uid), upd);
+                    } catch (_) {}
+                    handlePaymentSuccess(isWithdrawal);
+                    return true;
+                }
+                if (st === 'EXPIRED' || st === 'CANCELLED' || st === 'FAILED') {
+                    clearSiswaInv(inv.fieldStatus || fieldStatus);
+                    if (!silent) showCustomModal('info', 'Tagihan ' + st, `Tagihan ${inv.orderId} berstatus ${st}.`);
+                    return false;
+                }
+                if (!silent) {
+                    showCustomModal('info', 'Menunggu Pembayaran', `Transfer tepat sebesar Rp ${Number(inv.totalAmount || inv.amount || 0).toLocaleString('id-ID')}.`);
+                }
+            } catch (_) {
+                if (!silent) showCustomModal('error', 'Gagal Cek', 'Gangguan koneksi sementara.');
+            }
+            return false;
+        };
+
+        window.retryExpiredSiswaQris = async () => {
+            const fieldStatus = isWithdrawal ? 'wd_paymentStatus' : 'paymentStatus';
+            const inv = activeSiswaInv || loadSiswaInv(fieldStatus);
+            if (inv && inv.expiresAtMs && Date.now() < Number(inv.expiresAtMs)) {
+                const remMin = Math.max(1, Math.ceil((Number(inv.expiresAtMs) - Date.now()) / 60000));
+                showCustomModal('info', 'Terkunci 15 Menit', `Tagihan QRIS aktif masih berlaku (~${remMin} menit tersisa).`);
+                return;
+            }
+            clearSiswaInv(inv?.fieldStatus || fieldStatus);
+            window.closeAllModals();
+            if (inv && inv.baseAmount) {
+                await window.showQRIS(inv.baseAmount, inv.label || 'Pembayaran', inv.fieldStatus || fieldStatus, inv.fieldAmount || 'pendingAmount', inv.fieldStage || null);
+            } else {
+                await updateDoc(doc(db, 'users', currentUser.uid), { [fieldStatus]: 'unpaid', pendingInvoice: null }).catch(() => {});
+                location.reload();
+            }
+        };
+
+        function startSiswaPolling() {
+            clearInterval(siswaPollId);
+            siswaPollId = setInterval(() => {
+                if (document.hidden) return;
+                window.checkSiswaQrisNow(true);
+            }, 10000);
+        }
+
         window.showQRIS = async (amount, label, dbFieldStatus, dbFieldAmount, dbFieldStage) => {
             document.getElementById('modal-loading').classList.add('active');
-            const uniqueCode = Math.floor(Math.random() * 500) + 1;
-            const finalAmount = amount + uniqueCode;
-
             try {
+                const existing = loadSiswaInv(dbFieldStatus);
+                if (existing && existing.orderId && Number(existing.expiresAtMs || 0) > Date.now()) {
+                    const paid = await window.checkSiswaQrisNow(true);
+                    if (paid) {
+                        document.getElementById('modal-loading').classList.remove('active');
+                        return;
+                    }
+                    document.getElementById('modal-loading').classList.remove('active');
+                    openSiswaQrisModal(existing);
+                    setWaitingUI(dbFieldAmount, label);
+                    startSiswaPolling();
+                    return;
+                }
+
+                const res = await fetch('/api/qris?action=create-checkout', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        uid: currentUser.uid,
+                        clientSessionId: getSiswaSid(),
+                        amount,
+                        packageName: label,
+                        userName: currentUser.name || 'Siswa',
+                        userEmail: currentUser.email || '',
+                        userPhone: currentUser.phone || '-'
+                    })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal membuat QRIS.');
+
+                const finalAmount = Number(data.totalAmount || data.amount || amount);
+                const invObj = {
+                    orderId: data.orderId,
+                    gatewayId: data.gatewayId || '',
+                    baseAmount: amount,
+                    uniqueCode: Number(data.uniqueCode || 0),
+                    totalAmount: finalAmount,
+                    amount: finalAmount,
+                    label,
+                    fieldStatus: dbFieldStatus,
+                    fieldAmount: dbFieldAmount,
+                    fieldStage: dbFieldStage || null,
+                    qrImage: data.qrImage || '',
+                    qrString: data.qrString || '',
+                    expiresAtMs: Number(data.expiresAtMs || (Date.now() + 15 * 60 * 1000))
+                };
+
+                if (data.paid === true) {
+                    saveSiswaInv(dbFieldStatus, invObj);
+                    document.getElementById('modal-loading').classList.remove('active');
+                    handlePaymentSuccess(isWithdrawal);
+                    return;
+                }
+
                 let payload = {};
                 payload[dbFieldStatus] = 'waiting';
                 payload[dbFieldAmount] = finalAmount;
+                payload.pendingInvoice = invObj;
                 if (dbFieldStage) payload[dbFieldStage] = label;
 
                 await updateDoc(doc(db, 'users', currentUser.uid), payload);
 
                 currentUser[dbFieldStatus] = 'waiting';
                 currentUser[dbFieldAmount] = finalAmount;
+                currentUser.pendingInvoice = invObj;
                 if (dbFieldStage) currentUser[dbFieldStage] = label;
+                saveSiswaInv(dbFieldStatus, invObj);
 
-                document.getElementById('qris-amount').innerText = "Rp " + finalAmount.toLocaleString('id-ID');
-                document.getElementById('qris-title').innerText = label + " (+ Kode Unik)";
                 document.getElementById('modal-loading').classList.remove('active');
-                document.getElementById('modal-qris').classList.add('active');
-                
+                openSiswaQrisModal(invObj);
                 setWaitingUI(dbFieldAmount, label);
+                startSiswaPolling();
 
                 if (unsubscribePayment) unsubscribePayment();
                 unsubscribePayment = onSnapshot(doc(db, "users", currentUser.uid), (docSnap) => {
-                    const data = docSnap.data();
-                    if (data[dbFieldStatus] === 'verified' || data[dbFieldStatus] === 'Lunas') {
+                    const dataSnap = docSnap.data();
+                    if (dataSnap && (dataSnap[dbFieldStatus] === 'verified' || dataSnap[dbFieldStatus] === 'Lunas')) {
                         if (unsubscribePayment) unsubscribePayment();
                         handlePaymentSuccess(isWithdrawal);
                     }
@@ -310,18 +528,28 @@
 
             } catch(e) {
                 document.getElementById('modal-loading').classList.remove('active');
-                showCustomModal('error', 'Gagal', 'Sistem pembayaran sedang sibuk.');
+                showCustomModal('error', 'Gagal', e.message || 'Sistem pembayaran sedang sibuk.');
             }
         };
 
-        window.reopenPendingPayment = (dbFieldAmount, label) => {
+        window.reopenPendingPayment = async (dbFieldAmount, label) => {
+            const fieldStatus = dbFieldAmount === 'wd_pendingAmount' ? 'wd_paymentStatus' : 'paymentStatus';
+            const existing = loadSiswaInv(fieldStatus);
+            if (existing && existing.orderId) {
+                openSiswaQrisModal(existing);
+                startSiswaPolling();
+                return;
+            }
             const amount = currentUser[dbFieldAmount] || 0;
-            document.getElementById('qris-amount').innerText = "Rp " + amount.toLocaleString('id-ID');
-            document.getElementById('qris-title').innerText = label + " (+ Kode Unik)";
-            document.getElementById('modal-qris').classList.add('active');
+            if (amount > 0) {
+                await window.showQRIS(amount, label, fieldStatus, dbFieldAmount, null);
+            }
         };
 
         function handlePaymentSuccess(isWd) {
+            clearInterval(siswaTimerId);
+            clearInterval(siswaPollId);
+            clearSiswaInv(isWd ? 'wd_paymentStatus' : 'paymentStatus');
             closeAllModals();
             if (isWd) {
                 showCustomModal('success', 'Akun Dinonaktifkan', 'Denda berhasil dilunasi. Akun Anda telah dinonaktifkan secara permanen.');
@@ -333,6 +561,7 @@
         }
 
         window.closeAllModals = () => {
+            clearInterval(siswaTimerId);
             document.querySelectorAll('.modal-overlay').forEach(el => el.classList.remove('active'));
         };
 
@@ -341,6 +570,11 @@
             if(currentUser) {
                 const rawSem = currentUser.semester || 1;
                 const sem = parseInt(String(rawSem).replace(/\D/g, '')) || 1;
+                const fieldStatus = isWithdrawal ? 'wd_paymentStatus' : 'paymentStatus';
+                const existing = loadSiswaInv(fieldStatus);
+                if (existing && existing.orderId) {
+                    await window.checkSiswaQrisNow(true);
+                }
                 
                 if (isWithdrawal) {
                     renderWithdrawalMode(currentUser);
@@ -353,6 +587,9 @@
         function setWaitingUI(dbFieldAmount, label) {
             const badge = document.getElementById('status-badge');
             const actionArea = document.getElementById('action-area');
+            const fieldStatus = dbFieldAmount === 'wd_pendingAmount' ? 'wd_paymentStatus' : 'paymentStatus';
+            const existing = loadSiswaInv(fieldStatus);
+            const isLocked = !!(existing && Number(existing.expiresAtMs || 0) > Date.now());
             if(badge) { 
                 badge.className = 'status-badge st-waiting'; 
                 badge.innerHTML = '<i class="fa-solid fa-clock"></i> MENUNGGU VERIFIKASI'; 
@@ -360,11 +597,12 @@
             if(actionArea) { 
                 actionArea.innerHTML = `
                     <button onclick="reopenPendingPayment('${dbFieldAmount}', '${label}')" class="btn-action btn-pay" style="background: #0ea5e9; color: white;">
-                        <i class="fa-solid fa-qrcode"></i> Lihat Kode Bayar
+                        <i class="fa-solid fa-qrcode"></i> Lihat Kode Bayar (Terkunci 15 Menit)
                     </button>
-                    <button onclick="location.reload()" class="btn-action btn-waiting" style="background: #f1f5f9; color: #475569;">
-                        <i class="fa-solid fa-rotate-right"></i> Muat Ulang Halaman
+                    <button onclick="checkSiswaQrisNow(false)" class="btn-action" style="background:#dcfce7; color:#15803d; border:1px solid #86efac;">
+                        <i class="fa-solid fa-circle-check"></i> Cek Status Pembayaran
                     </button>
+                    ${!isLocked ? `<button onclick="retryExpiredSiswaQris()" class="btn-action" style="background:#003366; color:#fff;"><i class="fa-solid fa-rotate"></i> Kedaluwarsa • Buat QR Baru</button>` : ''}
                 `; 
             }
         }

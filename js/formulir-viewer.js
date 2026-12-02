@@ -20,6 +20,57 @@ let paymentCountdownTimer = null;
 let optionalProofBase64 = '';
 let mandatoryProofBase64 = '';
 
+const FORM_QR_LOCK_PREFIX = 'cendekia_form_pending_v1:';
+
+function getFormBrowserSessionId() {
+    const key = 'cendekia_browser_sid';
+    let sid = localStorage.getItem(key);
+    if (!sid) {
+        sid = 'sid-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+        localStorage.setItem(key, sid);
+    }
+    return sid;
+}
+
+function getFormPendingStorageKey(slug) {
+    return FORM_QR_LOCK_PREFIX + String(slug || formDoc?.slug || '').trim().toLowerCase();
+}
+
+function saveFormPendingState(inv) {
+    if (!inv || !inv.orderId || inv.freeOrder) return;
+    const slug = formDoc?.slug;
+    if (!slug) return;
+    try {
+        localStorage.setItem(getFormPendingStorageKey(slug), JSON.stringify({
+            inv,
+            answersState,
+            quantitiesState,
+            emailState,
+            currentSectionIdx,
+            sectionHistory,
+            savedAtMs: Date.now()
+        }));
+    } catch (_) {}
+}
+
+function loadFormPendingState(slug) {
+    if (!slug) return null;
+    try {
+        const raw = localStorage.getItem(getFormPendingStorageKey(slug));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.inv || !parsed.inv.orderId) return null;
+        return parsed;
+    } catch (_) {
+        return null;
+    }
+}
+
+function clearFormPendingState(slug) {
+    if (!slug) return;
+    try { localStorage.removeItem(getFormPendingStorageKey(slug)); } catch (_) {}
+}
+
 function escHtml(str) {
     return String(str ?? '')
         .replace(/&/g, '&amp;')
@@ -852,7 +903,13 @@ function bindViewerSectionEvents(sec, items) {
 
     const invalidateUnpaidOrder = () => {
         if (paymentOrderState && !paymentOrderState.paid) {
+            if (Number(paymentOrderState.expiresAtMs || 0) > Date.now()) {
+                // Jangan hapus atau ubah invoice QRIS selama masa kunci 15 menit masih berlaku
+                syncDynamicOrderUi();
+                return;
+            }
             paymentOrderState = null;
+            clearFormPendingState(formDoc?.slug);
             if (paymentPollingTimer) clearInterval(paymentPollingTimer);
             if (paymentCountdownTimer) clearInterval(paymentCountdownTimer);
             const gRoot = document.getElementById('viewerPaymentGateRoot');
@@ -1001,11 +1058,16 @@ function bindViewerSectionEvents(sec, items) {
     });
 
     root.querySelector('#btnViewerReset')?.addEventListener('click', async () => {
+        if (paymentOrderState && !paymentOrderState.paid && Number(paymentOrderState.expiresAtMs || 0) > Date.now()) {
+            const remMin = Math.max(1, Math.ceil((Number(paymentOrderState.expiresAtMs) - Date.now()) / 60000));
+            return Swal.fire('Tagihan QRIS Aktif Dikunci', `Anda masih memiliki tagihan QRIS aktif (Rp ${Number(paymentOrderState.totalAmount || 0).toLocaleString('id-ID')}). Selesaikan pembayaran atau tunggu ~${remMin} menit hingga masa berlaku 15 menit berakhir.`, 'info');
+        }
         const c = await Swal.fire({ title: 'Kosongkan seluruh jawaban?', icon: 'warning', showCancelButton: true, confirmButtonText: 'Ya, Kosongkan', cancelButtonText: 'Batal' });
         if (!c.isConfirmed) return;
         answersState = {};
         quantitiesState = {};
         paymentOrderState = null;
+        clearFormPendingState(formDoc?.slug);
         emailState = '';
         currentSectionIdx = 0;
         sectionHistory = [];
@@ -1048,7 +1110,7 @@ async function handleSubmitFlow() {
     await submitFinalFormToServer(paymentOrderState?.orderId || '');
 }
 
-async function openMandatoryPaymentPanel(orderSummary) {
+async function openMandatoryPaymentPanel(orderSummary, restoredInv = null) {
     const gateRoot = document.getElementById('viewerPaymentGateRoot');
     const submitBtn = document.getElementById('btnViewerFinalSubmit');
     if (submitBtn) {
@@ -1059,29 +1121,81 @@ async function openMandatoryPaymentPanel(orderSummary) {
     try {
         const summary = orderSummary || computeClientOrderSummary();
         const firstTextAns = Object.values(answersState).find(v => typeof v === 'string' && v.trim() && !v.startsWith('data:'));
-        const res = await fetch('/api/qris?action=create-form', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                slug: formDoc.slug,
-                formTitle: formDoc.title,
-                baseAmount: formDoc.payment?.mode === 'mandatory' ? (formDoc.payment.baseAmount || 0) : 0,
-                adminFeeMode: formDoc.payment?.adminFeeMode || 'auto',
-                adminFeeValue: formDoc.payment?.adminFeeValue || 0,
-                answers: answersState,
-                quantities: quantitiesState,
-                responderName: firstTextAns || emailState || 'Responden',
-                responderEmail: emailState || ''
-            })
-        });
-        const inv = await res.json();
-        if (!inv.ok || !res.ok) throw new Error(inv.error || 'Gagal membuat invoice QRIS.');
-        if (inv.freeOrder) {
-            await submitFinalFormToServer('');
-            return;
+
+        let inv = null;
+        const savedPending = loadFormPendingState(formDoc?.slug);
+        const candidateInv = restoredInv
+            || (paymentOrderState && !paymentOrderState.paid ? paymentOrderState : null)
+            || (savedPending?.inv || null);
+
+        if (candidateInv && candidateInv.orderId) {
+            // Selalu cek ke gateway lebih dulu apakah invoice tersebut sudah lunas / kadaluarsa
+            try {
+                const preChk = await fetch('/api/qris?action=check-form', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ orderId: candidateInv.orderId, gatewayId: candidateInv.gatewayId || '' })
+                });
+                const preData = await preChk.json().catch(() => ({}));
+                const preSt = String(preData.status || '').toUpperCase();
+                if (preData.paid || preSt === 'PAID') {
+                    paymentOrderState = { ...candidateInv, paid: true };
+                    await submitFinalFormToServer(candidateInv.orderId);
+                    return;
+                }
+                if (preSt === 'EXPIRED' || preSt === 'CANCELLED' || preSt === 'FAILED') {
+                    clearFormPendingState(formDoc?.slug);
+                } else if (Number(candidateInv.expiresAtMs || 0) > Date.now() || restoredInv) {
+                    inv = { ...candidateInv, resumed: true };
+                }
+            } catch (_) {
+                if (Number(candidateInv.expiresAtMs || 0) > Date.now() || restoredInv) {
+                    inv = { ...candidateInv, resumed: true };
+                }
+            }
         }
+
+        if (!inv) {
+            const res = await fetch('/api/qris?action=create-form', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    slug: formDoc.slug,
+                    orderId: candidateInv?.orderId || '',
+                    clientSessionId: getFormBrowserSessionId(),
+                    formTitle: formDoc.title,
+                    baseAmount: formDoc.payment?.mode === 'mandatory' ? (formDoc.payment.baseAmount || 0) : 0,
+                    adminFeeMode: formDoc.payment?.adminFeeMode || 'auto',
+                    adminFeeValue: formDoc.payment?.adminFeeValue || 0,
+                    answers: answersState,
+                    quantities: quantitiesState,
+                    responderName: firstTextAns || emailState || 'Responden',
+                    responderEmail: emailState || ''
+                })
+            });
+            inv = await res.json();
+            if (!inv.ok || !res.ok) throw new Error(inv.error || 'Gagal membuat invoice QRIS.');
+            if (inv.freeOrder) {
+                clearFormPendingState(formDoc?.slug);
+                await submitFinalFormToServer('');
+                return;
+            }
+            if (inv.paid === true) {
+                paymentOrderState = { ...inv, paid: true };
+                await submitFinalFormToServer(inv.orderId);
+                return;
+            }
+        }
+
         paymentOrderState = { ...inv, paid: false };
+        saveFormPendingState(paymentOrderState);
         if (submitBtn) submitBtn.classList.add('fm-hidden');
+
+        const deadlineMs = Number(inv.expiresAtMs || (Date.now() + 15 * 60 * 1000));
+        const initLeft = Math.max(0, Math.floor((deadlineMs - Date.now()) / 1000));
+        const initTimeStr = initLeft > 0
+            ? `${String(Math.floor(initLeft / 60)).padStart(2, '0')}:${String(initLeft % 60).padStart(2, '0')}`
+            : 'Kadaluarsa';
 
         const lineItems = Array.isArray(inv.lineItems) ? inv.lineItems : summary.lineItems;
         gateRoot.innerHTML = `
@@ -1091,7 +1205,11 @@ async function openMandatoryPaymentPanel(orderSummary) {
                         <strong style="font-size:1rem; color:#003366;">Selesaikan Pembayaran QRIS Gateway</strong>
                         <div style="font-size:0.72rem; color:#64748b; font-family:monospace;">Invoice: ${escHtml(inv.orderId)}</div>
                     </div>
-                    <span class="fm-badge fm-badge-inactive" id="payCountdownBadge"><i class="fa-regular fa-clock"></i> 20:00</span>
+                    <span class="fm-badge fm-badge-inactive" id="payCountdownBadge"><i class="fa-regular fa-clock"></i> ${initTimeStr}</span>
+                </div>
+
+                <div style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; border-radius:10px; padding:8px 10px; font-size:0.74rem; line-height:1.4; margin-bottom:12px;">
+                    <i class="fa-solid fa-lock"></i> Nominal, kode unik, &amp; kode QR ini <b>dikunci 15 menit</b> (tidak akan berubah saat halaman di-refresh). Kode QR baru hanya bisa dibuat setelah pembayaran selesai atau waktu 15 menit habis.
                 </div>
 
                 <div style="background:#ffffff; border-radius:12px; padding:12px; border:1px solid #e2e8f0; font-size:0.82rem; margin-bottom:14px;">
@@ -1116,6 +1234,9 @@ async function openMandatoryPaymentPanel(orderSummary) {
                 <div style="display:flex; flex-direction:column; gap:8px;">
                     <button type="button" id="btnCheckMandatoryStatus" class="fm-btn fm-btn-primary">
                         <i class="fa-solid fa-circle-check"></i> Saya Sudah Bayar (Cek Status Callback)
+                    </button>
+                    <button type="button" id="btnRetryExpiredFormQr" class="fm-btn ${initLeft <= 0 ? 'fm-btn-primary' : 'fm-btn-outline'}" ${initLeft > 0 ? 'disabled style="opacity:0.65; cursor:not-allowed;"' : ''}>
+                        <i class="fa-solid fa-${initLeft <= 0 ? 'rotate' : 'lock'}"></i> ${initLeft <= 0 ? 'Waktu Habis • Buat Kode QR Baru' : 'Buat QR Baru Terkunci (15 Menit)'}
                     </button>
                     ${formDoc.payment.allowFallbackManual !== false ? `
                         <div style="padding:10px; background:#fff; border-radius:10px; border:1px dashed #cbd5e1;">
@@ -1143,6 +1264,18 @@ async function openMandatoryPaymentPanel(orderSummary) {
             Swal.fire({ icon: 'success', title: 'Nominal Disalin!', text: formatRp(inv.totalAmount), timer: 1300, showConfirmButton: false });
         });
 
+        document.getElementById('btnRetryExpiredFormQr')?.addEventListener('click', async () => {
+            if (Date.now() < deadlineMs) {
+                const remMin = Math.max(1, Math.ceil((deadlineMs - Date.now()) / 60000));
+                return Swal.fire('QR Masih Terkunci', `Tagihan ini dikunci 15 menit (~${remMin} menit tersisa). Gunakan QR di atas untuk membayar.`, 'info');
+            }
+            clearFormPendingState(formDoc?.slug);
+            paymentOrderState = null;
+            if (paymentPollingTimer) clearInterval(paymentPollingTimer);
+            if (paymentCountdownTimer) clearInterval(paymentCountdownTimer);
+            await openMandatoryPaymentPanel(computeClientOrderSummary(), null);
+        });
+
         document.getElementById('viewerMandatoryProofFile')?.addEventListener('change', async (e) => {
             const f = e.target.files?.[0];
             if (!f) return;
@@ -1165,7 +1298,7 @@ async function openMandatoryPaymentPanel(orderSummary) {
                     paymentOrderState.paid = true;
                     await submitFinalFormToServer(inv.orderId);
                 } else if (!silent) {
-                    Swal.fire('Menunggu Callback', `Status transaksi saat ini: ${cData.status || 'PENDING'}. Jika sudah transfer, Anda juga dapat memakai tombol Fallback.`, 'info');
+                    Swal.fire('Menunggu Callback', `Status transaksi saat ini: ${cData.status || 'PENDING'}. Jika sudah transfer, pastikan nominal tepat ${formatRp(inv.totalAmount)}.`, 'info');
                 }
             } catch (_) {}
         };
@@ -1201,19 +1334,43 @@ async function openMandatoryPaymentPanel(orderSummary) {
         });
 
         if (paymentPollingTimer) clearInterval(paymentPollingTimer);
-        paymentPollingTimer = setInterval(() => verifyNow(true), 8000);
+        if (initLeft > 0) {
+            paymentPollingTimer = setInterval(() => verifyNow(true), 8000);
+        }
 
         if (paymentCountdownTimer) clearInterval(paymentCountdownTimer);
-        paymentCountdownTimer = setInterval(() => {
-            const left = Math.max(0, Math.floor((inv.expiresAtMs - Date.now()) / 1000));
+        const updateFormCountdown = () => {
+            const left = Math.max(0, Math.floor((deadlineMs - Date.now()) / 1000));
             const b = document.getElementById('payCountdownBadge');
+            const retryBtn = document.getElementById('btnRetryExpiredFormQr');
             if (b) {
-                const m = Math.floor(left / 60);
-                const s = left % 60;
-                b.innerHTML = `<i class="fa-regular fa-clock"></i> ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+                if (left > 0) {
+                    const m = Math.floor(left / 60);
+                    const s = left % 60;
+                    b.innerHTML = `<i class="fa-regular fa-clock"></i> ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+                } else {
+                    b.innerHTML = `<i class="fa-regular fa-clock"></i> Kadaluarsa`;
+                }
+            }
+            if (retryBtn) {
+                if (left <= 0) {
+                    retryBtn.disabled = false;
+                    retryBtn.style.opacity = '1';
+                    retryBtn.style.cursor = 'pointer';
+                    retryBtn.className = 'fm-btn fm-btn-primary';
+                    retryBtn.innerHTML = '<i class="fa-solid fa-rotate"></i> Waktu Habis • Buat Kode QR Baru';
+                } else {
+                    const remMin = Math.max(1, Math.ceil(left / 60));
+                    retryBtn.disabled = true;
+                    retryBtn.style.opacity = '0.65';
+                    retryBtn.style.cursor = 'not-allowed';
+                    retryBtn.innerHTML = `<i class="fa-solid fa-lock"></i> QR Baru Terkunci (${remMin} mnt)`;
+                }
             }
             if (left <= 0) clearInterval(paymentCountdownTimer);
-        }, 1000);
+        };
+        updateFormCountdown();
+        paymentCountdownTimer = setInterval(updateFormCountdown, 1000);
 
         gateRoot.scrollIntoView({ behavior: 'smooth' });
     } catch (err) {
@@ -1252,6 +1409,7 @@ async function submitFinalFormToServer(paymentOrderId) {
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal mengirim formulir.');
 
+        clearFormPendingState(formDoc?.slug);
         renderSuccessScreen(data);
     } catch (err) {
         Swal.fire('Gagal Mengirim', err.message, 'error');
@@ -1378,6 +1536,18 @@ async function initViewer() {
             ? `Formulir ini dijadwalkan dibuka pada ${new Date(formDoc.startsAt).toLocaleString('id-ID')}.`
             : (formDoc.closedMessage || 'Formulir ini sudah ditutup atau mencapai batas responden.');
         return renderClosedScreen(formDoc.title, msg, badge);
+    }
+
+    const savedPending = loadFormPendingState(formDoc.slug);
+    if (savedPending && savedPending.inv && savedPending.inv.orderId) {
+        if (savedPending.answersState && typeof savedPending.answersState === 'object') answersState = savedPending.answersState;
+        if (savedPending.quantitiesState && typeof savedPending.quantitiesState === 'object') quantitiesState = savedPending.quantitiesState;
+        if (typeof savedPending.emailState === 'string') emailState = savedPending.emailState;
+        if (Number.isInteger(savedPending.currentSectionIdx)) currentSectionIdx = savedPending.currentSectionIdx;
+        if (Array.isArray(savedPending.sectionHistory)) sectionHistory = savedPending.sectionHistory;
+        renderCurrentFormSection();
+        await openMandatoryPaymentPanel(null, savedPending.inv);
+        return;
     }
 
     renderCurrentFormSection();

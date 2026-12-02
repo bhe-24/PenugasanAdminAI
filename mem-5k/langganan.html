@@ -268,16 +268,19 @@
                 </div>
                 <div style="font-size:0.68rem; color:#b45309; font-weight:700; display:flex; align-items:center; justify-content:center; gap:8px; flex-wrap:wrap;">
                     <span id="upgStatusPill" style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; padding:2px 8px; border-radius:999px; font-weight:800; font-size:0.62rem;">PENDING • MENUNGGU BAYAR</span>
-                    <span><i data-lucide="timer" style="width:12px; height:12px; display:inline-block; vertical-align:middle;"></i> Selesaikan dalam: <span id="upgTimer">14:59</span></span>
+                    <span><i data-lucide="timer" style="width:12px; height:12px; display:inline-block; vertical-align:middle;"></i> Selesaikan dalam: <span id="upgTimer">15:00</span></span>
+                </div>
+                <div id="upgLockNotice" style="margin-top:8px; padding:7px 10px; border-radius:10px; background:#eff6ff; border:1px solid #bfdbfe; font-size:0.68rem; color:#1e3a8a; font-weight:600; line-height:1.4;">
+                    Nominal, kode unik, dan QRIS ini <b>terkunci 15 menit</b> (tetap sama meski halaman dimuat ulang) dan tidak bisa diganti sebelum pembayaran selesai atau kedaluwarsa.
                 </div>
             </div>
 
-            <!-- TOMBOL AKSI KONFIRMASI & BATAL -->
+            <!-- TOMBOL AKSI KONFIRMASI & KUNCI 15 MENIT -->
             <button type="button" class="btn-primary-challenge" style="width:100%; padding:12px; margin-top:10px; font-size:0.85rem;" id="btnConfirmUpgrade" onclick="processUpgradePayment()">
                 <i data-lucide="check-circle" style="width:16px; height:16px;"></i> Saya Sudah Bayar / Cek Otomatis
             </button>
-            <button type="button" id="btnCancelUpgradePay" onclick="cancelUpgradePayment()" style="width:100%; padding:9px; margin-top:8px; font-size:0.78rem; font-weight:700; color:#dc2626; background:#fef2f2; border:1px solid #fecaca; border-radius:var(--radius-full); cursor:pointer;">
-                Batalkan Tagihan Pembayaran
+            <button type="button" id="btnCancelUpgradePay" onclick="cancelUpgradePayment()" disabled style="width:100%; padding:9px; margin-top:8px; font-size:0.74rem; font-weight:700; color:#64748b; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:var(--radius-full); cursor:not-allowed;">
+                Pembuatan QR Baru Terkunci (Menunggu 15 Menit)
             </button>
         </div>
     </div>
@@ -317,7 +320,107 @@
         let currentUnique = 0;
         let currentTotal = 0;
         let currentInvoice = '';
+        let currentGatewayId = '';
+        let currentExpiresAtMs = 0;
+        let currentQrImage = '';
+        let currentQrString = '';
         let timerInterval = null;
+        const UPG_LOCK_STORAGE_KEY = 'cendekia_active_upgrade_invoice';
+
+        function getUpgBrowserSid() {
+            const key = 'cendekia_browser_sid';
+            let sid = localStorage.getItem(key);
+            if (!sid) {
+                sid = 'sid-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+                localStorage.setItem(key, sid);
+            }
+            return sid;
+        }
+
+        function getSavedActiveUpgrade() {
+            try {
+                const raw = localStorage.getItem(UPG_LOCK_STORAGE_KEY);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                if (!parsed || !parsed.orderId || !parsed.expiresAtMs) return null;
+                return parsed;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        function saveActiveUpgradeState(extra = {}) {
+            if (!currentInvoice || !currentExpiresAtMs || !currentPackage) return;
+            try {
+                localStorage.setItem(UPG_LOCK_STORAGE_KEY, JSON.stringify({
+                    orderId: currentInvoice,
+                    gatewayId: currentGatewayId || '',
+                    packageId: currentPackage.id,
+                    packageName: currentPackage.name,
+                    basePrice: currentPackage.price,
+                    uniqueCode: currentUnique,
+                    totalAmount: currentTotal,
+                    qrImage: currentQrImage || '',
+                    qrString: currentQrString || '',
+                    expiresAtMs: Number(currentExpiresAtMs),
+                    ...extra
+                }));
+            } catch (_) {}
+        }
+
+        function clearSavedActiveUpgrade() {
+            try { localStorage.removeItem(UPG_LOCK_STORAGE_KEY); } catch (_) {}
+        }
+
+        function renderUpgradeQrVisual(qrWrap, qrImage, qrString) {
+            if (!qrWrap) return;
+            if (qrImage) {
+                qrWrap.innerHTML = `<img src="${qrImage}" style="width:180px; height:180px; display:block; border-radius:8px;" alt="QRIS Kaskuy">`;
+            } else if (qrString) {
+                qrWrap.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(qrString)}" style="width:180px; height:180px; display:block; border-radius:8px;" alt="QRIS Kaskuy">`;
+            } else {
+                qrWrap.innerHTML = `
+                    <div style="text-align:center; padding:18px 10px; color:#dc2626; font-size:0.75rem; font-weight:700;">
+                        QRIS belum tersedia.<br>Silakan tekan Cek Otomatis atau muat ulang.
+                    </div>
+                `;
+            }
+        }
+
+        function updateUpgradeLockButtonState() {
+            const btnC = document.getElementById('btnCancelUpgradePay');
+            const notice = document.getElementById('upgLockNotice');
+            if (!btnC) return;
+            const expired = !currentExpiresAtMs || Date.now() >= Number(currentExpiresAtMs);
+            if (expired) {
+                btnC.disabled = false;
+                btnC.style.color = '#ffffff';
+                btnC.style.background = '#003366';
+                btnC.style.borderColor = '#003366';
+                btnC.style.cursor = 'pointer';
+                btnC.textContent = 'Waktu Habis • Buat Kode QR Baru';
+                if (notice) {
+                    notice.style.background = '#fef2f2';
+                    notice.style.borderColor = '#fecaca';
+                    notice.style.color = '#991b1b';
+                    notice.innerHTML = 'Masa berlaku 15 menit kode QR ini sudah berakhir. Tekan tombol di bawah jika ingin membuat kode QR baru.';
+                }
+            } else {
+                btnC.disabled = true;
+                btnC.style.color = '#64748b';
+                btnC.style.background = '#f1f5f9';
+                btnC.style.borderColor = '#cbd5e1';
+                btnC.style.cursor = 'not-allowed';
+                const leftMin = Math.max(1, Math.ceil((Number(currentExpiresAtMs) - Date.now()) / 60000));
+                btnC.textContent = `QR Baru Terkunci (${leftMin} mnt tersisa)`;
+                if (notice) {
+                    notice.style.background = '#eff6ff';
+                    notice.style.borderColor = '#bfdbfe';
+                    notice.style.color = '#1e3a8a';
+                    notice.innerHTML = 'Nominal, kode unik, dan QRIS ini <b>terkunci 15 menit</b> (tetap sama meski halaman dimuat ulang) dan tidak bisa diganti sebelum pembayaran selesai atau kedaluwarsa.';
+                }
+            }
+        }
 
         const packageCatalog = {
             '5k': { id: '5k', name: 'Member 5K', price: 5000, color: '#0284c7' },
@@ -432,24 +535,75 @@
                 }
                 return;
             }
-            currentPackage = packageCatalog[pkgId] || packageCatalog['5k'];
             const user = CendekiaApp.getUser();
+            let reqPkgId = pkgId || '5k';
+            const savedActive = getSavedActiveUpgrade();
+            let activeLockNotice = false;
 
-            currentUnique = Math.floor(Math.random() * 900) + 100;
-            currentTotal = currentPackage.price + currentUnique;
-            currentInvoice = 'INV-UPG-' + Date.now().toString(36).toUpperCase() + '-' + Math.floor(100 + Math.random() * 899);
-            currentGatewayId = '';
+            if (savedActive && Number(savedActive.expiresAtMs) > Date.now()) {
+                try {
+                    const chkRes = await fetch('/api/qris?action=check-checkout', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ orderId: savedActive.orderId, gatewayId: savedActive.gatewayId || '' })
+                    });
+                    if (chkRes.ok) {
+                        const chkData = await chkRes.json();
+                        const chkSt = String(chkData.status || '').toUpperCase();
+                        if (chkData.paid || chkSt === 'PAID') {
+                            currentPackage = packageCatalog[savedActive.packageId] || packageCatalog[reqPkgId] || packageCatalog['5k'];
+                            currentInvoice = savedActive.orderId;
+                            currentGatewayId = savedActive.gatewayId || '';
+                            currentUnique = Number(chkData.uniqueCode || savedActive.uniqueCode || 0);
+                            currentTotal = Number(chkData.amount || savedActive.totalAmount || currentPackage.price);
+                            currentExpiresAtMs = Number(chkData.expiresAtMs || savedActive.expiresAtMs);
+                            await finalizePaidUpgradeSuccess();
+                            return;
+                        }
+                        if (chkSt === 'EXPIRED' || chkSt === 'FAILED' || chkSt === 'CANCELLED') {
+                            clearSavedActiveUpgrade();
+                        } else {
+                            reqPkgId = savedActive.packageId || reqPkgId;
+                            activeLockNotice = true;
+                        }
+                    }
+                } catch (_) {
+                    reqPkgId = savedActive.packageId || reqPkgId;
+                    activeLockNotice = true;
+                }
+            }
 
-            const titleAction = pkgId === '5k' ? 'Perpanjang (+40 Hari)' : 'Upgrade ke';
+            currentPackage = packageCatalog[reqPkgId] || packageCatalog['5k'];
+            const existingValid = activeLockNotice ? getSavedActiveUpgrade() : null;
+
+            if (existingValid && Number(existingValid.expiresAtMs) > Date.now()) {
+                currentInvoice = existingValid.orderId;
+                currentGatewayId = existingValid.gatewayId || '';
+                currentUnique = Number(existingValid.uniqueCode || 0);
+                currentTotal = Number(existingValid.totalAmount || currentPackage.price);
+                currentExpiresAtMs = Number(existingValid.expiresAtMs);
+                currentQrImage = existingValid.qrImage || '';
+                currentQrString = existingValid.qrString || '';
+            } else {
+                currentInvoice = '';
+                currentGatewayId = '';
+                currentUnique = 0;
+                currentTotal = currentPackage.price;
+                currentExpiresAtMs = Date.now() + 15 * 60 * 1000;
+                currentQrImage = '';
+                currentQrString = '';
+            }
+
+            const titleAction = reqPkgId === '5k' ? 'Perpanjang (+40 Hari)' : 'Upgrade ke';
             document.getElementById('upgModalTitle').textContent = `${titleAction} ${currentPackage.name}`;
             const invEl = document.getElementById('upgInvoiceText');
-            if (invEl) invEl.textContent = currentInvoice;
+            if (invEl) invEl.textContent = currentInvoice || 'Memuat Invoice...';
             document.getElementById('upgAccountName').textContent = user.name || 'Siswa Cendekia';
             document.getElementById('upgAccountEmail').textContent = user.email || 'member@cendekia.id';
             document.getElementById('upgCurrentTierBadge').textContent = user.tier || 'Member 5K';
             document.getElementById('upgBasePriceText').textContent = `Rp ${currentPackage.price.toLocaleString('id-ID')}`;
-            document.getElementById('upgUniqueCodeText').textContent = `+ Rp ${currentUnique}`;
-            document.getElementById('upgTotalPriceText').textContent = `Rp ${currentTotal.toLocaleString('id-ID')}`;
+            document.getElementById('upgUniqueCodeText').textContent = currentUnique ? `+ Rp ${currentUnique}` : 'Menghitung...';
+            document.getElementById('upgTotalPriceText').textContent = currentInvoice ? `Rp ${currentTotal.toLocaleString('id-ID')}` : 'Menunggu Gateway...';
 
             // Reset tombol salin nominal
             const btnCopy = document.getElementById('btnCopyNominal');
@@ -464,74 +618,92 @@
             }
 
             const qrWrap = document.getElementById('upgQrImgWrap');
-            if (qrWrap) {
+            if (qrWrap && !(existingValid && (existingValid.qrImage || existingValid.qrString))) {
                 qrWrap.innerHTML = `
                     <div style="text-align:center; padding:20px 10px; color:var(--primary);">
                         <i data-lucide="loader" style="width:28px; height:28px; animation:spin 1s linear infinite; margin-bottom:8px;"></i>
                         <div style="font-size:0.75rem; font-weight:700;">Menghubungkan ke Kaskuy Gateway...</div>
-                        <div style="font-size:0.65rem; color:#64748b;">Membuat payload QRIS resmi</div>
+                        <div style="font-size:0.65rem; color:#64748b;">Mengunci nominal &amp; payload QRIS 15 menit</div>
                     </div>
                 `;
+            } else if (qrWrap && existingValid) {
+                renderUpgradeQrVisual(qrWrap, currentQrImage, currentQrString);
             }
 
             document.getElementById('modalUpgradePayment').style.display = 'flex';
-            startUpgTimer();
+            updateUpgradeLockButtonState();
+            startUpgTimer(currentExpiresAtMs);
             if (window.lucide) lucide.createIcons();
 
-            // Hubungkan ke endpoint Kaskuy resmi
-            try {
-                const res = await fetch('/api/qris?action=create-checkout', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        orderId: currentInvoice,
-                        amount: currentPackage.price,
-                        packageName: currentPackage.name,
-                        userName: user.name || 'Siswa Cendekia',
-                        userEmail: user.email || 'member@cendekia.id',
-                        userPhone: user.phone || '-'
-                    })
-                });
+            if (!existingValid) {
+                // Hubungkan ke endpoint Kaskuy resmi (server menetapkan & mengunci kode unik + total + 15 menit)
+                try {
+                    const res = await fetch('/api/qris?action=create-checkout', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            uid: user.uid || user.id || user.email || getUpgBrowserSid(),
+                            clientSessionId: getUpgBrowserSid(),
+                            amount: currentPackage.price,
+                            packageName: currentPackage.name,
+                            userName: user.name || 'Siswa Cendekia',
+                            userEmail: user.email || 'member@cendekia.id',
+                            userPhone: user.phone || '-'
+                        })
+                    });
 
-                if (res.ok) {
                     const data = await res.json();
-                    currentGatewayId = data.gatewayId || '';
-                    if (data.totalAmount) currentTotal = data.totalAmount;
-                    if (data.uniqueCode) currentUnique = data.uniqueCode;
+                    if (!res.ok || !data.ok) {
+                        throw new Error(data.error || 'Gagal membuat tagihan QRIS');
+                    }
 
+                    currentInvoice = data.orderId || currentInvoice;
+                    currentGatewayId = data.gatewayId || '';
+                    currentTotal = Number(data.totalAmount || data.amount || currentPackage.price);
+                    currentUnique = Number(data.uniqueCode || 0);
+                    currentExpiresAtMs = Number(data.expiresAtMs || (Date.now() + 15 * 60 * 1000));
+                    currentQrImage = data.qrImage || '';
+                    currentQrString = data.qrString || '';
+
+                    if (data.paid === true) {
+                        await finalizePaidUpgradeSuccess();
+                        return;
+                    }
+
+                    if (invEl) invEl.textContent = currentInvoice;
                     document.getElementById('upgUniqueCodeText').textContent = `+ Rp ${currentUnique}`;
                     document.getElementById('upgTotalPriceText').textContent = `Rp ${currentTotal.toLocaleString('id-ID')}`;
-
+                    renderUpgradeQrVisual(qrWrap, currentQrImage, currentQrString);
+                    saveActiveUpgradeState();
+                    updateUpgradeLockButtonState();
+                    startUpgTimer(currentExpiresAtMs);
+                } catch (err) {
+                    console.warn('Gagal memuat create-checkout gateway:', err);
                     if (qrWrap) {
-                        if (data.qrImage) {
-                            qrWrap.innerHTML = `<img src="${data.qrImage}" style="width:180px; height:180px; display:block; border-radius:8px;" alt="QRIS Kaskuy">`;
-                        } else if (data.qrString) {
-                            qrWrap.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(data.qrString)}" style="width:180px; height:180px; display:block; border-radius:8px;" alt="QRIS Kaskuy">`;
-                        } else {
-                            const fallbackPayload = `00020101021226670014ID.LINKAJA.WWW011893600918000000000002159182390128491020303UMI51440014ID.CO.QRIS.WWW0215ID10200239102835204581253033605802ID5919CENDEKIA AKSARA EDU6007BANDUNG61054011562070703A016304${currentUnique}`;
-                            qrWrap.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(fallbackPayload)}" style="width:180px; height:180px; display:block; border-radius:8px;" alt="QRIS Code">`;
-                        }
+                        qrWrap.innerHTML = `
+                            <div style="text-align:center; padding:16px 10px; color:#dc2626;">
+                                <div style="font-size:0.75rem; font-weight:700; margin-bottom:6px;">Gagal terhubung ke Gateway QRIS</div>
+                                <div style="font-size:0.65rem; color:#64748b;">${err.message || 'Coba tutup dan buka ulang dalam beberapa detik.'}</div>
+                            </div>
+                        `;
                     }
-                }
-            } catch (err) {
-                console.warn('Gagal memuat create-checkout gateway:', err);
-                if (qrWrap) {
-                    const fallbackPayload = `00020101021226670014ID.LINKAJA.WWW011893600918000000000002159182390128491020303UMI51440014ID.CO.QRIS.WWW0215ID10200239102835204581253033605802ID5919CENDEKIA AKSARA EDU6007BANDUNG61054011562070703A016304${currentUnique}`;
-                    qrWrap.innerHTML = `<img src="https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(fallbackPayload)}" style="width:180px; height:180px; display:block; border-radius:8px;" alt="QRIS Code">`;
+                    return;
                 }
             }
 
             // Catat status PENDING & mulai auto-polling QRIS setiap 8 detik
-            setUpgStatusPill('pending', 'PENDING • MENUNGGU BAYAR');
+            setUpgStatusPill('pending', existingValid ? 'TAGIHAN AKTIF DILANJUTKAN' : 'PENDING • MENUNGGU BAYAR');
             recordCurrentUpgradeStatus('PENDING');
-            try {
-                window.CendekiaNotifikasi?.notifPembayaran?.({
-                    status: 'pending',
-                    packageName: currentPackage.name,
-                    amount: currentTotal,
-                    invoiceNo: currentInvoice
-                });
-            } catch (e) {}
+            if (!existingValid) {
+                try {
+                    window.CendekiaNotifikasi?.notifPembayaran?.({
+                        status: 'pending',
+                        packageName: currentPackage.name,
+                        amount: currentTotal,
+                        invoiceNo: currentInvoice
+                    });
+                } catch (e) {}
+            }
             startUpgPolling();
             if (window.lucide) lucide.createIcons();
         }
@@ -609,6 +781,7 @@
             _upgTerminalHandled = true;
             if (_upgPollInterval) clearInterval(_upgPollInterval);
             if (timerInterval) clearInterval(timerInterval);
+            clearSavedActiveUpgrade();
             const labelMap = { cancelled: 'DIBATALKAN', expired: 'KEDALUWARSA', failed: 'GAGAL' };
             const statusText = labelMap[normStatus] || 'GAGAL';
             setUpgStatusPill(normStatus, statusText);
@@ -632,8 +805,17 @@
         }
 
         async function cancelUpgradePayment() {
-            const btnC = document.getElementById('btnCancelUpgradePay');
-            if (btnC) { btnC.disabled = true; btnC.textContent = 'Membatalkan Tagihan...'; }
+            if (currentExpiresAtMs && Date.now() < Number(currentExpiresAtMs)) {
+                const remMin = Math.max(1, Math.ceil((Number(currentExpiresAtMs) - Date.now()) / 60000));
+                Swal.fire({
+                    icon: 'info',
+                    title: 'Tagihan Sedang Dikunci 15 Menit',
+                    text: `Kode QR & nominal (Rp ${currentTotal.toLocaleString('id-ID')}) masih aktif dan tidak dapat diganti atau dibatalkan sebelum 15 menit selesai (~${remMin} menit lagi).`,
+                    confirmButtonColor: '#003366'
+                });
+                return;
+            }
+            const pkgToRetry = currentPackage?.id || '5k';
             const u = CendekiaApp.getUser();
             try {
                 await fetch('/api/qris?action=cancel-checkout', {
@@ -641,17 +823,17 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         orderId: currentInvoice,
-                        status: 'cancelled',
+                        status: 'expired',
                         packageName: currentPackage?.name || 'Member 5K',
                         userName: u.name || 'Siswa',
                         userEmail: u.email || '',
                         amount: currentTotal,
-                        reason: 'Dibatalkan oleh pengguna dari portal langganan'
+                        reason: 'Kedaluwarsa setelah 15 menit, pengguna membuat QR baru'
                     })
                 });
             } catch (e) {}
-            await handleUpgradeFailureState('cancelled', `Tagihan ${currentInvoice} sebesar Rp ${currentTotal.toLocaleString('id-ID')} telah dibatalkan.`);
-            if (btnC) { btnC.disabled = false; btnC.textContent = 'Batalkan Tagihan Pembayaran'; }
+            clearSavedActiveUpgrade();
+            await openUpgradeModal(pkgToRetry);
         }
 
         function closeUpgradeModal() {
@@ -660,29 +842,33 @@
             if (_upgPollInterval) clearInterval(_upgPollInterval);
         }
 
-        function startUpgTimer() {
+        function startUpgTimer(targetMs) {
             if (timerInterval) clearInterval(timerInterval);
-            let totalSecs = 15 * 60;
+            const deadline = Number(targetMs || currentExpiresAtMs || (Date.now() + 15 * 60 * 1000));
             const timerEl = document.getElementById('upgTimer');
 
-            timerInterval = setInterval(() => {
-                totalSecs--;
+            const renderTick = () => {
+                const totalSecs = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
                 if (totalSecs <= 0) {
                     clearInterval(timerInterval);
                     if (timerEl) timerEl.textContent = 'Kadaluarsa';
+                    setUpgStatusPill('expired', 'KEDALUWARSA • SILAKAN BUAT QR BARU');
+                    updateUpgradeLockButtonState();
                     const u = CendekiaApp.getUser();
                     fetch('/api/qris?action=cancel-checkout', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ orderId: currentInvoice, status: 'expired', packageName: currentPackage?.name || 'Member 5K', userName: u.name || '', userEmail: u.email || '', amount: currentTotal })
                     }).catch(() => {});
-                    handleUpgradeFailureState('expired', `Waktu pembayaran QRIS untuk ${currentInvoice} sudah kedaluwarsa.`);
                     return;
                 }
                 const m = Math.floor(totalSecs / 60);
                 const s = totalSecs % 60;
                 if (timerEl) timerEl.textContent = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-            }, 1000);
+                updateUpgradeLockButtonState();
+            };
+            renderTick();
+            timerInterval = setInterval(renderTick, 1000);
         }
 
         function copyTotalPayment() {
@@ -837,6 +1023,7 @@
             _upgTerminalHandled = true;
             if (_upgPollInterval) clearInterval(_upgPollInterval);
             if (timerInterval) clearInterval(timerInterval);
+            clearSavedActiveUpgrade();
             setUpgStatusPill('paid', 'LUNAS TERVERIFIKASI');
 
             const user = CendekiaApp.getUser();
@@ -897,9 +1084,13 @@
             }, 1000);
         }
 
-        document.addEventListener('DOMContentLoaded', () => {
+        document.addEventListener('DOMContentLoaded', async () => {
             CendekiaApp.renderBottomNav('profil');
             updateActiveTierUI();
+            const saved = getSavedActiveUpgrade();
+            if (saved && Number(saved.expiresAtMs) > Date.now()) {
+                await openUpgradeModal(saved.packageId || '5k');
+            }
         });
 
         window.addEventListener('cendekia:synced', () => {
