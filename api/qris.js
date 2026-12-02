@@ -94,19 +94,575 @@ async function gwCreate({ orderId, amount, description }) {
   };
 }
 
-// GET /payments/{payment_id}  -> PENDING | PAID | EXPIRED | FAILED
+// GET /payments/{payment_id} -> parse detail status, nominal masuk nyata, & metadata gateway
+function parseGatewayPayloadDetails(d = {}, fallbackPaymentId = '') {
+  const rawStatus = String(d.status || d.transaction_status || 'PENDING');
+  const gatewayAmount = [d.total_amount, d.amount, d.nominal]
+    .map(Number)
+    .find(v => Number.isFinite(v) && v > 0);
+  const receivedRaw = [d.paid_amount, d.amount_received, d.received_amount, d.settled_amount, d.gross_amount, d.total_amount, d.amount]
+    .map(Number)
+    .find(v => Number.isFinite(v) && v > 0);
+  const normSt = normalizePayStatus(rawStatus);
+  const paidFlag = normSt === 'paid';
+  const gatewayMeta = {
+    paymentId: String(d.payment_id || d.id || fallbackPaymentId || ''),
+    referenceId: String(d.reference_id || d.invoice || d.order_id || ''),
+    paymentMethod: String(d.payment_method || d.channel || d.issuer || d.bank || d.ewallet || 'QRIS'),
+    issuer: String(d.issuer || d.bank || d.ewallet || d.wallet || ''),
+    payerName: String(d.payer_name || d.sender_name || d.customer_name || d.account_name || ''),
+    rrn: String(d.rrn || d.reference_number || d.trx_id || ''),
+    paidAtRaw: String(d.paid_at || d.settled_at || ''),
+    refundStatusRaw: String(d.refund_status || '')
+  };
+  return {
+    status: rawStatus,
+    normStatus: normSt,
+    paid: paidFlag,
+    amount: gatewayAmount || 0,
+    receivedAmount: receivedRaw ?? gatewayAmount ?? null,
+    gatewayMeta
+  };
+}
+
 async function gwStatus(paymentId) {
   const d = await gw('/payments/' + encodeURIComponent(paymentId));
-  return { status: d.status, paid: d.status === 'PAID', amount: Number(d.total_amount) };
+  return parseGatewayPayloadDetails(d, paymentId);
 }
 
 function normalizePayStatus(raw) {
   const s = String(raw || 'pending').toLowerCase().trim();
-  if (s === 'paid' || s === 'lunas' || s === 'success') return 'paid';
+  if (s === 'paid' || s === 'completed' || s === 'settled' || s === 'lunas' || s === 'success') return 'paid';
+  if (s === 'paid_fallback') return 'paid_fallback';
+  if (s === 'refunded' || s === 'refund_completed' || s === 'dikembalikan') return 'refunded';
+  if (s === 'refund_processing' || s === 'refund_pending' || s === 'auto_refund' || s === 'refund_dispatched') return 'refund_processing';
+  if (s === 'underpaid' || s === 'overpaid' || s === 'mismatch' || s === 'amount_mismatch' || s === 'rejected_mismatch') return 'rejected_mismatch';
+  if (s === 'rejected_duplicate' || s === 'duplicate') return 'rejected_duplicate';
+  if (s === 'rejected_cancelled' || s === 'rejected_expired') return s;
   if (s === 'cancelled' || s === 'canceled' || s === 'dibatalkan') return 'cancelled';
   if (s === 'expired' || s === 'kedaluwarsa') return 'expired';
   if (s === 'failed' || s === 'gagal' || s === 'rejected') return 'failed';
   return 'pending';
+}
+
+function isAdminEmailAddress(email) {
+  const e = String(email || '').trim().toLowerCase();
+  if (!e) return false;
+  if (e === 'admin@ac.id') return true;
+  const at = e.indexOf('@');
+  if (at < 1) return false;
+  const local = e.slice(0, at);
+  const domain = e.slice(at + 1);
+  if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+  return local === 'admin'
+    || /^admin([._+-]|\d|$)/.test(local)
+    || /(^|[._+-])admin(\d*)$/.test(local)
+    || local === 'superadmin';
+}
+
+async function verifyAdminCaller(req) {
+  if (!db) throw Object.assign(new Error('Database belum aktif'), { statusCode: 500 });
+  const h = req.headers.authorization || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  if (!token) throw Object.assign(new Error('Autentikasi admin diperlukan.'), { statusCode: 401 });
+  const decoded = await admin.auth().verifyIdToken(token);
+  const allowList = (process.env.ADMIN_UID_ALLOWLIST || '').split(',').map(s => s.trim()).filter(Boolean);
+  const userSnap = await db.doc('users/' + decoded.uid).get();
+  const uData = userSnap.exists ? (userSnap.data() || {}) : {};
+  const email = String(decoded.email || uData.email || '').trim().toLowerCase();
+  const emailAdmin = isAdminEmailAddress(email);
+  const role = emailAdmin ? 'admin' : String(uData.role || '').toLowerCase();
+  if (role !== 'admin' && role !== 'pengajar' && !allowList.includes(decoded.uid) && !emailAdmin) {
+    throw Object.assign(new Error('Akses ditolak: akun bukan Admin/Pengajar.'), { statusCode: 403 });
+  }
+  return { uid: decoded.uid, name: uData.name || decoded.name || 'Admin', email, role };
+}
+
+function formatRpServer(num) {
+  return 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
+}
+
+function toMs(val) {
+  if (!val) return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val.seconds) return val.seconds * 1000;
+  if (typeof val.toMillis === 'function') return val.toMillis();
+  const parsed = Date.parse(val);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+async function triggerAutoRefundHook(orderId, payload) {
+  const hookUrl = String(process.env.KASKUY_REFUND_URL || '').trim();
+  if (!hookUrl) {
+    return {
+      attempted: false,
+      refundStatus: 'needs_refund',
+      note: 'Ditandai sistem untuk pengembalian dana otomatis/admin (QRIS langsung ke rekening merchant).'
+    };
+  }
+  try {
+    const r = await fetch(hookUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.KASKUY_API_KEY ? { Authorization: `Bearer ${process.env.KASKUY_API_KEY}` } : {})
+      },
+      body: JSON.stringify({ orderId, ...payload }),
+      signal: AbortSignal.timeout(5000)
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok !== false) {
+      return {
+        attempted: true,
+        refundStatus: j.refunded ? 'refunded' : 'refund_processing',
+        refundRef: j.refundRef || j.refund_id || '',
+        note: j.message || 'Permintaan auto-refund terkirim ke webhook/acquirer.'
+      };
+    }
+    return {
+      attempted: true,
+      refundStatus: 'needs_refund',
+      note: j.error || `Webhook refund mengembalikan HTTP ${r.status}; perlu proses admin.`
+    };
+  } catch (err) {
+    return {
+      attempted: true,
+      refundStatus: 'needs_refund',
+      note: `Auto-refund endpoint gagal (${err.message}); masuk antrean refund admin.`
+    };
+  }
+}
+
+async function upsertPaymentAudit(orderId, patch = {}, timelineEvent = null) {
+  if (!db || !orderId) return;
+  try {
+    const ref = db.doc('payment_audit/' + orderId);
+    const snap = await ref.get();
+    const cur = snap.exists ? (snap.data() || {}) : {};
+    const prevTimeline = Array.isArray(cur.timeline) ? cur.timeline : [];
+    const nextTimeline = timelineEvent
+      ? [...prevTimeline.slice(-24), { atMs: Date.now(), ...timelineEvent }]
+      : prevTimeline;
+
+    const cleanPatch = Object.fromEntries(
+      Object.entries(patch).filter(([, v]) => v !== undefined)
+    );
+    await ref.set({
+      ...cleanPatch,
+      orderId,
+      timeline: nextTimeline,
+      createdAtMs: cur.createdAtMs || cleanPatch.createdAtMs || Date.now(),
+      updatedAtMs: Date.now(),
+      updatedAt: FV ? FV.serverTimestamp() : new Date()
+    }, { merge: true });
+  } catch (err) {
+    console.warn('upsertPaymentAudit warn:', err.message);
+  }
+}
+
+async function syncConfirmedFinanceLog(orderId, data = {}) {
+  if (!db || !orderId) return;
+  try {
+    const ref = db.doc('finance_logs/' + orderId);
+    const existing = await ref.get();
+    const prev = existing.exists ? (existing.data() || {}) : {};
+    await ref.set({
+      orderId,
+      gatewayId: data.gatewayId || prev.gatewayId || '',
+      studentName: data.payerName || data.studentName || data.userName || prev.studentName || 'Pembayar Cendekia',
+      studentEmail: data.payerEmail || data.userEmail || prev.studentEmail || '',
+      studentPhone: data.payerPhone || data.userPhone || prev.studentPhone || '',
+      studentUid: data.payerUid || data.uid || prev.studentUid || '',
+      semester: data.payerSemester || data.semester || prev.semester || '-',
+      baseAmount: Number(data.baseAmount ?? prev.baseAmount ?? 0),
+      adminFee: Number(data.adminFee ?? prev.adminFee ?? 0),
+      uniqueCode: Number(data.uniqueCode ?? prev.uniqueCode ?? 0),
+      expectedAmount: Number(data.expectedAmount ?? data.amount ?? prev.expectedAmount ?? 0),
+      receivedAmount: Number(data.receivedAmount ?? data.amount ?? prev.receivedAmount ?? 0),
+      amount: Number(data.amount ?? data.receivedAmount ?? data.expectedAmount ?? prev.amount ?? 0),
+      type: data.type || data.label || data.packageName || prev.type || 'Pembayaran QRIS Otomatis',
+      channel: data.channel || data.sourceChannel || prev.channel || 'qris',
+      lineItems: Array.isArray(data.lineItems) ? data.lineItems : (prev.lineItems || []),
+      adminName: data.adminName || prev.adminName || 'Sistem Otomatis (KasKuy QRIS)',
+      status: 'LUNAS',
+      verifiedByGateway: data.verifiedByGateway !== false,
+      createdAtMs: prev.createdAtMs || data.paidAtMs || Date.now(),
+      timestamp: prev.timestamp || (FV ? FV.serverTimestamp() : new Date())
+    }, { merge: true });
+  } catch (err) {
+    console.warn('syncConfirmedFinanceLog warn:', err.message);
+  }
+}
+
+function evaluateGatewayOutcome({ savedOrder = {}, gw = {}, nowMs = Date.now() }) {
+  const expectedAmount = Math.round(Number(savedOrder.expectedAmount ?? savedOrder.amount ?? 0));
+  const savedStatus = normalizePayStatus(savedOrder.status);
+  const normGw = gw.normStatus || normalizePayStatus(gw.status);
+  const receivedRaw = Number(gw.receivedAmount ?? gw.amount ?? 0);
+  const hasReceived = Number.isFinite(receivedRaw) && receivedRaw > 0;
+  const gwPayId = String(gw.gatewayMeta?.paymentId || '');
+  const savedPayId = String(savedOrder.gatewayId || '');
+
+  if (normGw === 'refunded' || String(gw.gatewayMeta?.refundStatusRaw || '').toLowerCase() === 'refunded') {
+    return {
+      outcome: 'refunded',
+      status: 'refunded',
+      paid: false,
+      expectedAmount,
+      receivedAmount: hasReceived ? receivedRaw : expectedAmount,
+      deltaAmount: 0,
+      needsRefund: false,
+      refundStatus: 'refunded',
+      rejectionReason: savedOrder.rejectionReason || 'Dana dikembalikan oleh gateway'
+    };
+  }
+  if (normGw === 'refund_processing') {
+    return {
+      outcome: 'refund_processing',
+      status: 'refund_processing',
+      paid: false,
+      expectedAmount,
+      receivedAmount: hasReceived ? receivedRaw : expectedAmount,
+      deltaAmount: 0,
+      needsRefund: true,
+      refundStatus: 'refund_processing'
+    };
+  }
+
+  // Tolak otomatis jika gateway melaporkan mismatch / underpaid / overpaid ATAU nominal masuk != tagihan
+  if (normGw === 'rejected_mismatch' || ((gw.paid || normGw === 'paid') && hasReceived && expectedAmount > 0 && Math.round(receivedRaw) !== expectedAmount)) {
+    const rec = hasReceived ? Math.round(receivedRaw) : expectedAmount;
+    const delta = rec - expectedAmount;
+    const reason = delta < 0
+      ? `Dana masuk (${formatRpServer(rec)}) kurang dari tagihan wajib (${formatRpServer(expectedAmount)}), kurang ${formatRpServer(Math.abs(delta))}. Ditolak otomatis oleh sistem.`
+      : delta > 0
+        ? `Dana masuk (${formatRpServer(rec)}) melebihi tagihan wajib (${formatRpServer(expectedAmount)}), lebih ${formatRpServer(delta)}. Ditolak otomatis & ditandai pengembalian dana.`
+        : `Nominal dana masuk dari gateway (${formatRpServer(rec)}) tidak sesuai tagihan (${formatRpServer(expectedAmount)}). Ditolak otomatis oleh sistem.`;
+    return {
+      outcome: 'rejected',
+      status: 'rejected_mismatch',
+      paid: false,
+      rejected: true,
+      expectedAmount,
+      receivedAmount: rec,
+      deltaAmount: delta,
+      needsRefund: true,
+      refundAmount: rec,
+      rejectionReason: reason
+    };
+  }
+
+  // Tolak otomatis jika pembayaran masuk ke invoice yang sudah dibatalkan atau pembayaran ganda beda payment_id
+  if ((gw.paid || normGw === 'paid') && (savedStatus === 'cancelled' || savedStatus === 'rejected_mismatch' || savedStatus === 'rejected_cancelled')) {
+    const rec = hasReceived ? Math.round(receivedRaw) : expectedAmount;
+    return {
+      outcome: 'rejected',
+      status: 'rejected_cancelled',
+      paid: false,
+      rejected: true,
+      expectedAmount,
+      receivedAmount: rec,
+      deltaAmount: rec - expectedAmount,
+      needsRefund: true,
+      refundAmount: rec,
+      rejectionReason: `Dana masuk (${formatRpServer(rec)}) pada invoice yang sudah dibatalkan/ditolak. Ditolak sistem & wajib dikembalikan.`
+    };
+  }
+
+  if ((gw.paid || normGw === 'paid') && (savedStatus === 'paid' || savedStatus === 'paid_fallback') && gwPayId && savedPayId && gwPayId !== savedPayId) {
+    const rec = hasReceived ? Math.round(receivedRaw) : expectedAmount;
+    return {
+      outcome: 'rejected',
+      status: 'rejected_duplicate',
+      paid: false,
+      rejected: true,
+      expectedAmount,
+      receivedAmount: rec,
+      deltaAmount: 0,
+      needsRefund: true,
+      refundAmount: rec,
+      rejectionReason: `Terdeteksi pembayaran ganda (${gwPayId}) untuk invoice yang sudah lunas (${savedPayId}). Dana ${formatRpServer(rec)} wajib dikembalikan.`
+    };
+  }
+
+  if (gw.paid || normGw === 'paid') {
+    const rec = hasReceived ? Math.round(receivedRaw) : expectedAmount;
+    return {
+      outcome: 'paid',
+      status: 'paid',
+      paid: true,
+      rejected: false,
+      expectedAmount,
+      receivedAmount: rec,
+      deltaAmount: 0,
+      needsRefund: false,
+      refundStatus: 'none',
+      paidAtMs: nowMs
+    };
+  }
+
+  if (normGw === 'expired' || normGw === 'failed' || normGw === 'cancelled') {
+    return {
+      outcome: 'terminal_unpaid',
+      status: normGw,
+      paid: false,
+      rejected: normGw === 'failed',
+      expectedAmount,
+      receivedAmount: 0,
+      deltaAmount: 0,
+      needsRefund: false
+    };
+  }
+
+  return {
+    outcome: 'pending',
+    status: 'pending',
+    paid: false,
+    rejected: false,
+    expectedAmount,
+    receivedAmount: 0,
+    deltaAmount: 0,
+    needsRefund: false
+  };
+}
+
+async function reconcileSourceOrder({ collectionName, lockCollectionName, orderId, savedOrder = {}, gw, sourceChannel, payerFallback = {} }) {
+  const evalRes = evaluateGatewayOutcome({ savedOrder, gw });
+  const gMeta = gw?.gatewayMeta || {};
+  const label = savedOrder.packageName || savedOrder.formTitle || savedOrder.label || payerFallback.label || 'Pembayaran QRIS';
+  const payerName = gMeta.payerName || savedOrder.userName || savedOrder.responderName || payerFallback.userName || 'Pembayar Cendekia';
+  const payerEmail = savedOrder.userEmail || savedOrder.responderEmail || payerFallback.userEmail || '';
+  const payerPhone = savedOrder.userPhone || payerFallback.userPhone || '';
+  const payerUid = savedOrder.uid || payerFallback.uid || '';
+
+  if (evalRes.outcome === 'paid') {
+    if (db && orderId) {
+      await db.doc(`${collectionName}/${orderId}`).set({
+        status: 'paid',
+        receivedAmount: evalRes.receivedAmount,
+        expectedAmount: evalRes.expectedAmount,
+        deltaAmount: 0,
+        gatewayMeta: gMeta,
+        needsRefund: false,
+        refundStatus: 'none',
+        paidAtMs: evalRes.paidAtMs,
+        paidAt: FV ? FV.serverTimestamp() : new Date(),
+        updatedAt: FV ? FV.serverTimestamp() : new Date()
+      }, { merge: true }).catch(() => {});
+      await releaseLockDoc(lockCollectionName, savedOrder.lockKey);
+      await upsertPaymentAudit(orderId, {
+        sourceCollection: collectionName,
+        sourceChannel,
+        gatewayId: savedOrder.gatewayId || gMeta.paymentId || '',
+        payerName,
+        payerEmail,
+        payerPhone,
+        payerUid,
+        payerBank: gMeta.issuer || gMeta.paymentMethod || '',
+        rrn: gMeta.rrn || '',
+        gatewayMeta: gMeta,
+        baseAmount: savedOrder.baseAmount || 0,
+        adminFee: savedOrder.adminFee || 0,
+        uniqueCode: savedOrder.uniqueCode || 0,
+        expectedAmount: evalRes.expectedAmount,
+        receivedAmount: evalRes.receivedAmount,
+        deltaAmount: 0,
+        amount: evalRes.receivedAmount,
+        lineItems: savedOrder.lineItems || [],
+        label,
+        status: 'paid',
+        systemDecision: 'DITERIMA OTOMATIS (NOMINAL SESUAI)',
+        rejectionReason: '',
+        needsRefund: false,
+        refundStatus: 'none',
+        paidAtMs: evalRes.paidAtMs,
+        expiresAtMs: savedOrder.expiresAtMs || 0
+      }, {
+        status: 'paid',
+        title: 'Pembayaran Diverifikasi Lunas',
+        detail: `Dana masuk ${formatRpServer(evalRes.receivedAmount)} cocok dengan tagihan ${formatRpServer(evalRes.expectedAmount)} via ${gMeta.issuer || gMeta.paymentMethod || 'QRIS KasKuy'}.`,
+        expectedAmount: evalRes.expectedAmount,
+        receivedAmount: evalRes.receivedAmount,
+        actor: 'KasKuy Gateway'
+      });
+      await syncConfirmedFinanceLog(orderId, {
+        gatewayId: savedOrder.gatewayId || gMeta.paymentId || '',
+        payerName,
+        payerEmail,
+        payerPhone,
+        payerUid,
+        semester: savedOrder.semester || '-',
+        baseAmount: savedOrder.baseAmount || 0,
+        adminFee: savedOrder.adminFee || 0,
+        uniqueCode: savedOrder.uniqueCode || 0,
+        expectedAmount: evalRes.expectedAmount,
+        receivedAmount: evalRes.receivedAmount,
+        amount: evalRes.receivedAmount,
+        type: label,
+        channel: sourceChannel,
+        lineItems: savedOrder.lineItems || [],
+        paidAtMs: evalRes.paidAtMs
+      });
+      await recordPaymentNotification(orderId, 'paid', {
+        packageName: label,
+        userName: payerName,
+        userEmail: payerEmail,
+        userPhone: payerPhone,
+        uid: payerUid,
+        amount: evalRes.receivedAmount,
+        source: sourceChannel
+      });
+    }
+    return { paid: true, rejected: false, status: 'PAID', amount: evalRes.receivedAmount, uniqueCode: savedOrder.uniqueCode || 0, evalRes };
+  }
+
+  if (evalRes.outcome === 'rejected') {
+    const hookRes = await triggerAutoRefundHook(orderId, {
+      gatewayId: savedOrder.gatewayId || gMeta.paymentId || '',
+      expectedAmount: evalRes.expectedAmount,
+      receivedAmount: evalRes.receivedAmount,
+      deltaAmount: evalRes.deltaAmount,
+      reason: evalRes.rejectionReason,
+      payerName,
+      payerEmail,
+      payerPhone
+    });
+    if (db && orderId) {
+      await db.doc(`${collectionName}/${orderId}`).set({
+        status: evalRes.status,
+        receivedAmount: evalRes.receivedAmount,
+        expectedAmount: evalRes.expectedAmount,
+        deltaAmount: evalRes.deltaAmount,
+        gatewayMeta: gMeta,
+        rejectionReason: evalRes.rejectionReason,
+        needsRefund: true,
+        refundStatus: hookRes.refundStatus,
+        refundAmount: evalRes.refundAmount,
+        refundReason: evalRes.rejectionReason,
+        refundRef: hookRes.refundRef || '',
+        refundNote: hookRes.note,
+        rejectedAtMs: Date.now(),
+        updatedAt: FV ? FV.serverTimestamp() : new Date()
+      }, { merge: true }).catch(() => {});
+      await releaseLockDoc(lockCollectionName, savedOrder.lockKey);
+      await upsertPaymentAudit(orderId, {
+        sourceCollection: collectionName,
+        sourceChannel,
+        gatewayId: savedOrder.gatewayId || gMeta.paymentId || '',
+        payerName,
+        payerEmail,
+        payerPhone,
+        payerUid,
+        payerBank: gMeta.issuer || gMeta.paymentMethod || '',
+        rrn: gMeta.rrn || '',
+        gatewayMeta: gMeta,
+        baseAmount: savedOrder.baseAmount || 0,
+        adminFee: savedOrder.adminFee || 0,
+        uniqueCode: savedOrder.uniqueCode || 0,
+        expectedAmount: evalRes.expectedAmount,
+        receivedAmount: evalRes.receivedAmount,
+        deltaAmount: evalRes.deltaAmount,
+        amount: evalRes.receivedAmount,
+        lineItems: savedOrder.lineItems || [],
+        label,
+        status: evalRes.status,
+        systemDecision: 'DITOLAK OTOMATIS (PERLU PENGEMBALIAN DANA)',
+        rejectionReason: evalRes.rejectionReason,
+        needsRefund: hookRes.refundStatus !== 'refunded',
+        refundStatus: hookRes.refundStatus,
+        refundAmount: evalRes.refundAmount,
+        refundReason: evalRes.rejectionReason,
+        refundRef: hookRes.refundRef || '',
+        refundNote: hookRes.note,
+        rejectedAtMs: Date.now(),
+        expiresAtMs: savedOrder.expiresAtMs || 0
+      }, {
+        status: evalRes.status,
+        title: 'Ditolak Sistem • Antre Pengembalian Dana',
+        detail: `${evalRes.rejectionReason} Status refund: ${hookRes.refundStatus}.`,
+        expectedAmount: evalRes.expectedAmount,
+        receivedAmount: evalRes.receivedAmount,
+        actor: 'Sistem Validasi Otomatis'
+      });
+      await recordPaymentNotification(orderId, evalRes.status, {
+        packageName: `[DITOLAK / PERLU REFUND] ${label}`,
+        userName: payerName,
+        userEmail: payerEmail,
+        userPhone: payerPhone,
+        uid: payerUid,
+        amount: evalRes.receivedAmount,
+        source: sourceChannel,
+        reason: evalRes.rejectionReason
+      });
+    }
+    return {
+      paid: false,
+      rejected: true,
+      needsRefund: true,
+      refundStatus: hookRes.refundStatus,
+      status: evalRes.status.toUpperCase(),
+      expectedAmount: evalRes.expectedAmount,
+      receivedAmount: evalRes.receivedAmount,
+      deltaAmount: evalRes.deltaAmount,
+      rejectionReason: evalRes.rejectionReason,
+      amount: evalRes.receivedAmount,
+      evalRes
+    };
+  }
+
+  if (evalRes.outcome === 'refunded' || evalRes.outcome === 'refund_processing') {
+    if (db && orderId) {
+      await db.doc(`${collectionName}/${orderId}`).set({
+        refundStatus: evalRes.refundStatus,
+        needsRefund: evalRes.needsRefund,
+        refundedAtMs: evalRes.outcome === 'refunded' ? Date.now() : undefined,
+        updatedAt: FV ? FV.serverTimestamp() : new Date()
+      }, { merge: true }).catch(() => {});
+      await upsertPaymentAudit(orderId, {
+        refundStatus: evalRes.refundStatus,
+        needsRefund: evalRes.needsRefund,
+        refundAmount: evalRes.receivedAmount,
+        refundedAtMs: evalRes.outcome === 'refunded' ? Date.now() : undefined
+      }, {
+        status: evalRes.refundStatus,
+        title: evalRes.outcome === 'refunded' ? 'Dana Dikembalikan (Gateway)' : 'Pengembalian Dana Diproses',
+        detail: `Gateway melaporkan status pengembalian ${evalRes.refundStatus} sebesar ${formatRpServer(evalRes.receivedAmount)}.`,
+        actor: 'KasKuy Gateway'
+      });
+    }
+    return { paid: false, rejected: true, status: evalRes.status.toUpperCase(), amount: evalRes.receivedAmount, evalRes };
+  }
+
+  if (evalRes.outcome === 'terminal_unpaid') {
+    if (db && orderId) {
+      await db.doc(`${collectionName}/${orderId}`).set({
+        status: evalRes.status,
+        updatedAt: FV ? FV.serverTimestamp() : new Date()
+      }, { merge: true }).catch(() => {});
+      await releaseLockDoc(lockCollectionName, savedOrder.lockKey);
+      await upsertPaymentAudit(orderId, {
+        status: evalRes.status,
+        systemDecision: evalRes.status === 'expired' ? 'KEDALUWARSA (> 15 MENIT)' : (evalRes.status === 'cancelled' ? 'DIBATALKAN' : 'GAGAL DI GATEWAY')
+      }, {
+        status: evalRes.status,
+        title: `Transaksi ${evalRes.status.toUpperCase()}`,
+        detail: `Status gateway diperbarui menjadi ${evalRes.status.toUpperCase()}.`,
+        actor: 'KasKuy Gateway'
+      });
+      await recordPaymentNotification(orderId, evalRes.status, {
+        packageName: label,
+        userName: payerName,
+        userEmail: payerEmail,
+        userPhone: payerPhone,
+        uid: payerUid,
+        amount: evalRes.expectedAmount,
+        source: sourceChannel
+      });
+    }
+    return { paid: false, rejected: evalRes.rejected, status: evalRes.status.toUpperCase(), amount: evalRes.expectedAmount, evalRes };
+  }
+
+  return { paid: false, rejected: false, status: gw.status || 'PENDING', amount: evalRes.expectedAmount, uniqueCode: savedOrder.uniqueCode || 0, evalRes };
 }
 
 async function recordPaymentNotification(orderId, status, extra = {}) {
@@ -187,8 +743,10 @@ async function handleCreate(req, res, raw) {
         totalAmount: p.amount
       });
     }
-    const stillValid = Number(p.expiresAtMs) > Date.now()
-      && !['EXPIRED', 'FAILED', 'CANCELLED'].includes(String(chk?.status || '').toUpperCase());
+    const chkSt = String(chk?.status || '').toUpperCase();
+    const stillValid = !chk?.rejected
+      && Number(p.expiresAtMs) > Date.now()
+      && !['EXPIRED', 'FAILED', 'CANCELLED', 'REJECTED_MISMATCH', 'REJECTED_CANCELLED', 'REJECTED_DUPLICATE'].includes(chkSt);
     if (stillValid) {
       // KUNCI KETAT 15 MENIT: Tidak boleh membuat QR/kode unik baru selama tagihan aktif masih berlaku
       return res.json({
@@ -209,8 +767,19 @@ async function handleCreate(req, res, raw) {
         createdAtMs: p.createdAtMs || (Number(p.expiresAtMs) - QR_LOCK_MS)
       });
     }
-    // Sudah melewati 15 menit & belum dibayar -> tandai kedaluwarsa sebelum membuat invoice baru
-    await db.doc('payments/' + p.orderId).set({ status: 'expired', updatedAt: FV.serverTimestamp() }, { merge: true }).catch(() => {});
+    if (!chk?.rejected) {
+      // Sudah melewati 15 menit & belum dibayar -> tandai kedaluwarsa sebelum membuat invoice baru
+      await db.doc('payments/' + p.orderId).set({ status: 'expired', updatedAt: FV.serverTimestamp() }, { merge: true }).catch(() => {});
+      await upsertPaymentAudit(p.orderId, {
+        status: 'expired',
+        systemDecision: 'KEDALUWARSA (> 15 MENIT)'
+      }, {
+        status: 'expired',
+        title: 'Kedaluwarsa Setelah 15 Menit',
+        detail: `Invoice ${p.orderId} melewati batas 15 menit tanpa pembayaran.`,
+        actor: 'Sistem Kunci 15 Menit'
+      });
+    }
   }
 
   const nowMs = Date.now();
@@ -233,12 +802,15 @@ async function handleCreate(req, res, raw) {
     };
   }
 
+  const sourceChannel = sem < 3 ? 'ujian' : 'sem3';
   const rec = {
     orderId,
     gatewayId: inv.gatewayId,
     stage,
+    sourceChannel,
     baseAmount: amount,
     uniqueCode,
+    expectedAmount: inv.amount,
     amount: inv.amount,
     qrImage: inv.qrImage,
     qrString: inv.qrString,
@@ -247,18 +819,62 @@ async function handleCreate(req, res, raw) {
     label
   };
 
-  await db.doc('payments/' + orderId).set({ uid, ...rec, status: 'pending', createdAt: FV.serverTimestamp() });
+  await db.doc('payments/' + orderId).set({
+    uid,
+    userName: user.name || 'Siswa Cendekia',
+    userEmail: user.email || '',
+    userPhone: user.phone || '',
+    semester: user.semester || sem,
+    needsRefund: false,
+    refundStatus: 'none',
+    ...rec,
+    status: 'pending',
+    createdAt: FV.serverTimestamp()
+  });
   await ref.update(sem >= 3
     ? { pendingInvoice: rec, sem3_paymentStatus: 'waiting', sem3_pendingAmount: inv.amount, sem3_pendingStage: stage }
     : { pendingInvoice: rec, paymentStatus: 'waiting', pendingAmount: inv.amount });
+
+  await upsertPaymentAudit(orderId, {
+    sourceCollection: 'payments',
+    sourceChannel,
+    gatewayId: inv.gatewayId,
+    payerName: user.name || 'Siswa Cendekia',
+    payerEmail: user.email || '',
+    payerPhone: user.phone || '',
+    payerUid: uid,
+    payerSemester: user.semester || sem,
+    baseAmount: amount,
+    adminFee: 0,
+    uniqueCode,
+    expectedAmount: inv.amount,
+    receivedAmount: 0,
+    deltaAmount: 0,
+    amount: inv.amount,
+    label,
+    status: 'pending',
+    systemDecision: 'MENUNGGU PEMBAYARAN (TERKUNCI 15 MENIT)',
+    needsRefund: false,
+    refundStatus: 'none',
+    expiresAtMs: inv.expiresAtMs,
+    createdAtMs: rec.createdAtMs
+  }, {
+    status: 'pending',
+    title: 'Kode QRIS Dibuat',
+    detail: `Tagihan ${label} sebesar ${formatRpServer(inv.amount)} (pokok ${formatRpServer(amount)} + kode unik Rp ${uniqueCode}) diterbitkan untuk ${user.name || uid}.`,
+    expectedAmount: inv.amount,
+    receivedAmount: 0,
+    actor: 'Sistem QRIS Cendekia'
+  });
 
   await recordPaymentNotification(orderId, 'pending', {
     packageName: label,
     userName: user.name || 'Siswa Cendekia',
     userEmail: user.email || '',
+    userPhone: user.phone || '',
     uid,
     amount: inv.amount,
-    source: sem < 3 ? 'ujian' : 'sem3'
+    source: sourceChannel
   });
 
   res.json({ ok: true, orderId, gatewayId: inv.gatewayId, stage, label, baseAmount: amount, uniqueCode, amount: inv.amount, totalAmount: inv.amount, qrImage: inv.qrImage, qrString: inv.qrString, expiresAtMs: inv.expiresAtMs, createdAtMs: rec.createdAtMs });
@@ -279,6 +895,10 @@ async function handleCreateCheckout(req, res, raw) {
   const userName = body.userName || 'Siswa Cendekia';
   const userEmail = body.userEmail || 'siswa@cendekia.id';
   const userPhone = body.userPhone || '-';
+  const payerUid = String(body.uid || '').trim();
+  const sourceChannel = /denda|withdrawal/i.test(packageName)
+    ? 'denda'
+    : (/upgrade|perpanjang|member/i.test(packageName) ? 'upgrade' : 'checkout');
   const requestedOrderId = String(body.orderId || '').trim();
   const identityKey = normalizeIdentityKey({
     uid: body.uid,
@@ -338,21 +958,15 @@ async function handleCreateCheckout(req, res, raw) {
       if (gId && process.env.KASKUY_API_KEY && !String(gId).startsWith('SIM-')) {
         try {
           const st = await gwStatus(gId);
-          const norm = normalizePayStatus(st.status);
-          if (st.paid || norm === 'paid') {
-            await db.doc('checkout_orders/' + existingOrder.orderId).set({
-              status: 'paid',
-              paidAt: FV ? FV.serverTimestamp() : new Date()
-            }, { merge: true }).catch(() => {});
-            await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
-            await recordPaymentNotification(existingOrder.orderId, 'paid', {
-              packageName: existingOrder.packageName,
-              userName: existingOrder.userName,
-              userEmail: existingOrder.userEmail,
-              userPhone: existingOrder.userPhone,
-              amount: st.amount || existingOrder.amount,
-              source: 'checkout'
-            });
+          const recRes = await reconcileSourceOrder({
+            collectionName: 'checkout_orders',
+            lockCollectionName: 'checkout_locks',
+            orderId: existingOrder.orderId,
+            savedOrder: existingOrder,
+            gw: st,
+            sourceChannel: existingOrder.sourceChannel || sourceChannel
+          });
+          if (recRes.paid) {
             return res.json({
               ok: true,
               paid: true,
@@ -362,15 +976,13 @@ async function handleCreateCheckout(req, res, raw) {
               gatewayId: existingOrder.gatewayId,
               baseAmount: existingOrder.baseAmount,
               uniqueCode: existingOrder.uniqueCode || 0,
-              totalAmount: st.amount || existingOrder.amount,
-              amount: st.amount || existingOrder.amount,
+              totalAmount: recRes.amount || existingOrder.amount,
+              amount: recRes.amount || existingOrder.amount,
               packageName: existingOrder.packageName || packageName,
               label: existingOrder.packageName || packageName
             });
           }
-          if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
-            await db.doc('checkout_orders/' + existingOrder.orderId).set({ status: norm, updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
-            await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
+          if (recRes.rejected || recRes.status === 'EXPIRED' || recRes.status === 'FAILED' || recRes.status === 'CANCELLED') {
             existingOrder = null;
           }
         } catch (err) {
@@ -401,10 +1013,19 @@ async function handleCreateCheckout(req, res, raw) {
 
       if (existingOrder && Number(existingOrder.expiresAtMs) <= Date.now()) {
         await db.doc('checkout_orders/' + existingOrder.orderId).set({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+        await upsertPaymentAudit(existingOrder.orderId, {
+          status: 'expired',
+          systemDecision: 'KEDALUWARSA (> 15 MENIT)'
+        }, {
+          status: 'expired',
+          title: 'Kedaluwarsa Setelah 15 Menit',
+          detail: `Invoice ${existingOrder.orderId} melewati batas waktu 15 menit tanpa pembayaran.`,
+          actor: 'Sistem Kunci 15 Menit'
+        });
         await releaseLockDoc('checkout_locks', lockKey || existingOrder.lockKey);
       }
-    } else if (savedSt === 'cancelled' || savedSt === 'expired' || savedSt === 'failed') {
-      // Hanya buka kunci bila sudah melewati masa aktif 15 menit (atau sudah expired/failed dari gateway)
+    } else if (savedSt === 'cancelled' || savedSt === 'expired' || savedSt === 'failed' || savedSt.startsWith('rejected')) {
+      // Hanya buka kunci bila sudah melewati masa aktif 15 menit (atau sudah expired/failed/ditolak)
       if (savedSt === 'cancelled' && Number(existingOrder.expiresAtMs) > Date.now()) {
         return res.status(409).json({
           error: 'Tagihan sebelumnya masih terkunci dalam periode 15 menit. Silakan tunggu batas waktu QR berakhir.',
@@ -458,8 +1079,11 @@ async function handleCreateCheckout(req, res, raw) {
     orderId,
     gatewayId: inv.gatewayId,
     lockKey,
+    uid: payerUid,
+    sourceChannel,
     baseAmount,
     uniqueCode,
+    expectedAmount: inv.amount,
     amount: inv.amount,
     qrImage: inv.qrImage,
     qrString: inv.qrString,
@@ -469,6 +1093,8 @@ async function handleCreateCheckout(req, res, raw) {
     userName,
     userEmail,
     userPhone,
+    needsRefund: false,
+    refundStatus: 'none',
     status: 'pending',
     createdAt: FV ? FV.serverTimestamp() : new Date()
   };
@@ -486,13 +1112,44 @@ async function handleCreateCheckout(req, res, raw) {
           updatedAt: FV ? FV.serverTimestamp() : new Date()
         });
       }
+      await upsertPaymentAudit(orderId, {
+        sourceCollection: 'checkout_orders',
+        sourceChannel,
+        gatewayId: inv.gatewayId,
+        payerName: userName,
+        payerEmail: userEmail,
+        payerPhone: userPhone,
+        payerUid,
+        baseAmount,
+        adminFee: 0,
+        uniqueCode,
+        expectedAmount: inv.amount,
+        receivedAmount: 0,
+        deltaAmount: 0,
+        amount: inv.amount,
+        label: packageName,
+        status: 'pending',
+        systemDecision: 'MENUNGGU PEMBAYARAN (TERKUNCI 15 MENIT)',
+        needsRefund: false,
+        refundStatus: 'none',
+        expiresAtMs: inv.expiresAtMs,
+        createdAtMs: record.createdAtMs
+      }, {
+        status: 'pending',
+        title: 'Kode QRIS Diterbitkan',
+        detail: `Tagihan ${packageName} sebesar ${formatRpServer(inv.amount)} (pokok ${formatRpServer(baseAmount)} + kode unik Rp ${uniqueCode}) untuk ${userName}.`,
+        expectedAmount: inv.amount,
+        receivedAmount: 0,
+        actor: 'Sistem QRIS Cendekia'
+      });
       await recordPaymentNotification(orderId, 'pending', {
         packageName,
         userName,
         userEmail,
         userPhone,
+        uid: payerUid,
         amount: inv.amount,
-        source: 'checkout'
+        source: sourceChannel
       });
     } catch(err) {
       console.warn('Firestore write checkout_orders warning:', err.message);
@@ -542,6 +1199,20 @@ async function handleCheckCheckout(req, res, raw) {
             uniqueCode: existingOrder.uniqueCode || 0
           });
         }
+        if (savedSt.startsWith('rejected') || savedSt === 'refunded' || savedSt === 'refund_processing') {
+          await releaseLockDoc('checkout_locks', existingOrder.lockKey);
+          return res.json({
+            paid: false,
+            rejected: true,
+            status: savedSt.toUpperCase(),
+            needsRefund: !!existingOrder.needsRefund,
+            refundStatus: existingOrder.refundStatus || 'needs_refund',
+            rejectionReason: existingOrder.rejectionReason || '',
+            expectedAmount: existingOrder.expectedAmount || existingOrder.amount,
+            receivedAmount: existingOrder.receivedAmount || 0,
+            amount: existingOrder.amount
+          });
+        }
         if (savedSt === 'cancelled' || savedSt === 'expired' || savedSt === 'failed') {
           await releaseLockDoc('checkout_locks', existingOrder.lockKey);
           return res.json({ paid: false, status: savedSt.toUpperCase(), amount: existingOrder.amount });
@@ -555,48 +1226,28 @@ async function handleCheckCheckout(req, res, raw) {
   if (gId && process.env.KASKUY_API_KEY && !gId.startsWith('SIM-')) {
     try {
       const st = await gwStatus(gId);
-      const norm = normalizePayStatus(st.status);
-      if (st.paid || norm === 'paid') {
-        if (db && orderId) {
-          try {
-            await db.doc('checkout_orders/' + orderId).update({
-              status: 'paid',
-              paidAt: FV ? FV.serverTimestamp() : new Date()
-            });
-            await releaseLockDoc('checkout_locks', existingOrder?.lockKey);
-            await recordPaymentNotification(orderId, 'paid', {
-              packageName: existingOrder?.packageName,
-              userName: existingOrder?.userName,
-              userEmail: existingOrder?.userEmail,
-              userPhone: existingOrder?.userPhone,
-              amount: st.amount || existingOrder?.amount,
-              source: 'checkout'
-            });
-          } catch(e) {}
-        }
-        return res.json({ paid: true, status: 'PAID', orderId: orderId || existingOrder?.orderId, amount: st.amount || existingOrder?.amount, uniqueCode: existingOrder?.uniqueCode || 0 });
-      }
-      if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
-        if (db && orderId) {
-          try {
-            await db.doc('checkout_orders/' + orderId).update({
-              status: norm,
-              updatedAt: FV ? FV.serverTimestamp() : new Date()
-            });
-            await releaseLockDoc('checkout_locks', existingOrder?.lockKey);
-            await recordPaymentNotification(orderId, norm, {
-              packageName: existingOrder?.packageName,
-              userName: existingOrder?.userName,
-              userEmail: existingOrder?.userEmail,
-              userPhone: existingOrder?.userPhone,
-              amount: existingOrder?.amount,
-              source: 'checkout'
-            });
-          } catch (e) {}
-        }
-        return res.json({ paid: false, status: norm.toUpperCase(), amount: st.amount });
-      }
-      return res.json({ paid: false, status: st.status || 'PENDING', orderId: orderId || existingOrder?.orderId, amount: existingOrder?.amount, uniqueCode: existingOrder?.uniqueCode || 0, expiresAtMs: existingOrder?.expiresAtMs });
+      const recRes = await reconcileSourceOrder({
+        collectionName: 'checkout_orders',
+        lockCollectionName: 'checkout_locks',
+        orderId: orderId || existingOrder?.orderId,
+        savedOrder: existingOrder || { expectedAmount: st.amount, amount: st.amount, gatewayId: gId },
+        gw: st,
+        sourceChannel: existingOrder?.sourceChannel || 'checkout'
+      });
+      return res.json({
+        paid: !!recRes.paid,
+        rejected: !!recRes.rejected,
+        needsRefund: !!recRes.needsRefund,
+        refundStatus: recRes.refundStatus,
+        rejectionReason: recRes.rejectionReason,
+        expectedAmount: recRes.expectedAmount,
+        receivedAmount: recRes.receivedAmount,
+        status: recRes.status,
+        orderId: orderId || existingOrder?.orderId,
+        amount: recRes.amount || existingOrder?.amount,
+        uniqueCode: existingOrder?.uniqueCode || 0,
+        expiresAtMs: existingOrder?.expiresAtMs
+      });
     } catch(err) {
       console.warn('Kaskuy direct status check err:', err.message);
     }
@@ -608,12 +1259,21 @@ async function handleCheckCheckout(req, res, raw) {
       try {
         await db.doc('checkout_orders/' + orderId).update({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() });
         await releaseLockDoc('checkout_locks', existingOrder.lockKey);
+        await upsertPaymentAudit(orderId, {
+          status: 'expired',
+          systemDecision: 'KEDALUWARSA (> 15 MENIT)'
+        }, {
+          status: 'expired',
+          title: 'Kedaluwarsa Setelah 15 Menit',
+          detail: `Tagihan ${orderId} melewati batas waktu 15 menit.`,
+          actor: 'Sistem Kunci 15 Menit'
+        });
         await recordPaymentNotification(orderId, 'expired', {
           packageName: existingOrder.packageName,
           userName: existingOrder.userName,
           userEmail: existingOrder.userEmail,
           amount: existingOrder.amount,
-          source: 'checkout'
+          source: existingOrder.sourceChannel || 'checkout'
         });
       } catch (e) {}
     }
@@ -651,11 +1311,16 @@ async function handleCancelCheckout(req, res, raw) {
         if (orderMeta.gatewayId && process.env.KASKUY_API_KEY && !String(orderMeta.gatewayId).startsWith('SIM-')) {
           try {
             const st = await gwStatus(orderMeta.gatewayId);
-            if (st.paid || normalizePayStatus(st.status) === 'paid') {
-              await ref.update({ status: 'paid', paidAt: FV ? FV.serverTimestamp() : new Date() });
-              await releaseLockDoc('checkout_locks', orderMeta.lockKey);
-              return res.json({ ok: true, paid: true, status: 'PAID' });
-            }
+            const recRes = await reconcileSourceOrder({
+              collectionName: 'checkout_orders',
+              lockCollectionName: 'checkout_locks',
+              orderId,
+              savedOrder: orderMeta,
+              gw: st,
+              sourceChannel: orderMeta.sourceChannel || 'checkout'
+            });
+            if (recRes.paid) return res.json({ ok: true, paid: true, status: 'PAID' });
+            if (recRes.rejected) return res.json({ ok: false, paid: false, rejected: true, status: recRes.status, rejectionReason: recRes.rejectionReason });
           } catch (_) {}
         }
         if (status !== 'expired' && Number(orderMeta.expiresAtMs || 0) > Date.now()) {
@@ -686,6 +1351,16 @@ async function handleCancelCheckout(req, res, raw) {
           updatedAt: FV ? FV.serverTimestamp() : new Date()
         }, { merge: true });
       }
+      await upsertPaymentAudit(orderId, {
+        status,
+        systemDecision: status === 'expired' ? 'KEDALUWARSA (> 15 MENIT)' : 'DIBATALKAN',
+        rejectionReason: status === 'cancelled' ? reason : ''
+      }, {
+        status,
+        title: status === 'expired' ? 'Invoice Kedaluwarsa' : 'Invoice Dibatalkan',
+        detail: reason,
+        actor: 'Sistem / Pengguna'
+      });
       await recordPaymentNotification(orderId, status, {
         packageName: orderMeta.packageName || body.packageName,
         userName: orderMeta.userName || body.userName,
@@ -736,6 +1411,17 @@ async function handleCancel(req, res, raw) {
     cancelReason: body.reason || 'Dibatalkan siswa',
     updatedAt: FV.serverTimestamp()
   }, { merge: true });
+
+  await upsertPaymentAudit(inv.orderId, {
+    status: targetStatus,
+    systemDecision: targetStatus === 'expired' ? 'KEDALUWARSA (> 15 MENIT)' : 'DIBATALKAN SISWA',
+    rejectionReason: body.reason || ''
+  }, {
+    status: targetStatus,
+    title: targetStatus === 'expired' ? 'Kedaluwarsa' : 'Dibatalkan',
+    detail: body.reason || 'Penutupan tagihan QRIS',
+    actor: 'Siswa / Timer'
+  });
 
   await ref.update(sem >= 3
     ? { pendingInvoice: FV.delete(), sem3_paymentStatus: targetStatus, sem3_pendingAmount: 0, sem3_pendingStage: FV.delete() }
@@ -969,14 +1655,15 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
       if (gId && process.env.KASKUY_API_KEY && !String(gId).startsWith('SIM-')) {
         try {
           const st = await gwStatus(gId);
-          const norm = normalizePayStatus(st.status);
-          if (st.paid || norm === 'paid') {
-            await db.doc('form_payments/' + existingFormOrder.orderId).set({
-              status: 'paid',
-              paidAtMs: Date.now(),
-              paidAt: FV ? FV.serverTimestamp() : new Date()
-            }, { merge: true }).catch(() => {});
-            await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
+          const recRes = await reconcileSourceOrder({
+            collectionName: 'form_payments',
+            lockCollectionName: 'form_payment_locks',
+            orderId: existingFormOrder.orderId,
+            savedOrder: existingFormOrder,
+            gw: st,
+            sourceChannel: 'formulir'
+          });
+          if (recRes.paid) {
             return res.json({
               ok: true,
               paid: true,
@@ -991,16 +1678,14 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
               adminFee: existingFormOrder.adminFee || 0,
               subtotal: existingFormOrder.subtotal || 0,
               uniqueCode: existingFormOrder.uniqueCode || 0,
-              totalAmount: st.amount || existingFormOrder.amount,
-              amount: st.amount || existingFormOrder.amount,
+              totalAmount: recRes.amount || existingFormOrder.amount,
+              amount: recRes.amount || existingFormOrder.amount,
               expiresAtMs: existingFormOrder.expiresAtMs,
               createdAtMs: existingFormOrder.createdAtMs,
               label: existingFormOrder.formTitle || formTitle
             });
           }
-          if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
-            await db.doc('form_payments/' + existingFormOrder.orderId).set({ status: norm, updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
-            await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
+          if (recRes.rejected || recRes.status === 'EXPIRED' || recRes.status === 'FAILED' || recRes.status === 'CANCELLED') {
             existingFormOrder = null;
           }
         } catch (err) {
@@ -1035,8 +1720,19 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
 
       if (existingFormOrder && Number(existingFormOrder.expiresAtMs) <= Date.now()) {
         await db.doc('form_payments/' + existingFormOrder.orderId).set({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
+        await upsertPaymentAudit(existingFormOrder.orderId, {
+          status: 'expired',
+          systemDecision: 'KEDALUWARSA (> 15 MENIT)'
+        }, {
+          status: 'expired',
+          title: 'Kedaluwarsa Setelah 15 Menit',
+          detail: `Tagihan formulir ${existingFormOrder.orderId} melewati batas 15 menit.`,
+          actor: 'Sistem Kunci 15 Menit'
+        });
         await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
       }
+    } else if (fNorm.startsWith('rejected') || fNorm === 'cancelled' || fNorm === 'expired' || fNorm === 'failed') {
+      await releaseLockDoc('form_payment_locks', formLockKey || existingFormOrder.lockKey);
     }
   }
 
@@ -1083,6 +1779,7 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     orderId,
     gatewayId: inv.gatewayId,
     lockKey: formLockKey,
+    uid: String(body.uid || ''),
     mode,
     slug,
     formTitle,
@@ -1092,12 +1789,15 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     adminFee,
     subtotal,
     uniqueCode,
+    expectedAmount: inv.amount,
     amount: inv.amount,
     qrImage: inv.qrImage,
     qrString: inv.qrString,
     expiresAtMs: inv.expiresAtMs,
     responderName,
     responderEmail,
+    needsRefund: false,
+    refundStatus: 'none',
     status: 'pending',
     source: 'formulir',
     createdAtMs: inv.createdAtMs || nowMs,
@@ -1117,8 +1817,40 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
           updatedAt: FV ? FV.serverTimestamp() : new Date()
         });
       }
+      const auditLabel = `Formulir: ${formTitle}${itemSummaryNote ? ` (${lineItems.map(x => `${x.qty}x ${x.itemName}`).join(', ')})` : ''}`.slice(0, 140);
+      await upsertPaymentAudit(orderId, {
+        sourceCollection: 'form_payments',
+        sourceChannel: 'formulir',
+        gatewayId: inv.gatewayId,
+        payerName: responderName,
+        payerEmail: responderEmail,
+        payerUid: String(body.uid || ''),
+        baseAmount: baseAmount + itemsTotal,
+        adminFee,
+        uniqueCode,
+        expectedAmount: inv.amount,
+        receivedAmount: 0,
+        deltaAmount: 0,
+        amount: inv.amount,
+        lineItems,
+        label: auditLabel,
+        slug,
+        status: 'pending',
+        systemDecision: 'MENUNGGU PEMBAYARAN (TERKUNCI 15 MENIT)',
+        needsRefund: false,
+        refundStatus: 'none',
+        expiresAtMs: inv.expiresAtMs,
+        createdAtMs: record.createdAtMs
+      }, {
+        status: 'pending',
+        title: 'Tagihan Formulir QRIS Diterbitkan',
+        detail: `Tagihan ${auditLabel} total ${formatRpServer(inv.amount)} (pokok ${formatRpServer(baseAmount + itemsTotal)}, admin ${formatRpServer(adminFee)}, kode unik Rp ${uniqueCode}) atas nama ${responderName}.`,
+        expectedAmount: inv.amount,
+        receivedAmount: 0,
+        actor: 'Sistem Formulir Cendekia'
+      });
       await recordPaymentNotification(orderId, 'pending', {
-        packageName: `Formulir: ${formTitle}${itemSummaryNote ? ` (${lineItems.map(x => `${x.qty}x ${x.itemName}`).join(', ')})` : ''}`.slice(0, 120),
+        packageName: auditLabel.slice(0, 120),
         userName: responderName,
         userEmail: responderEmail,
         amount: inv.amount,
@@ -1170,6 +1902,19 @@ async function handleCheckFormPayment(req, res, raw) {
         if (norm === 'paid' || existing.status === 'paid_fallback') {
           return res.json({ paid: true, status: existing.status.toUpperCase(), amount: existing.amount, mode: existing.mode || 'gateway' });
         }
+        if (norm.startsWith('rejected') || norm === 'refunded' || norm === 'refund_processing') {
+          return res.json({
+            paid: false,
+            rejected: true,
+            needsRefund: !!existing.needsRefund,
+            refundStatus: existing.refundStatus || 'needs_refund',
+            rejectionReason: existing.rejectionReason || '',
+            expectedAmount: existing.expectedAmount || existing.amount,
+            receivedAmount: existing.receivedAmount || 0,
+            status: norm.toUpperCase(),
+            amount: existing.amount
+          });
+        }
         if (norm === 'cancelled' || norm === 'expired' || norm === 'failed') {
           return res.json({ paid: false, status: norm.toUpperCase(), amount: existing.amount });
         }
@@ -1181,33 +1926,26 @@ async function handleCheckFormPayment(req, res, raw) {
   if (gId && process.env.KASKUY_API_KEY && !String(gId).startsWith('SIM-')) {
     try {
       const st = await gwStatus(gId);
-      const norm = normalizePayStatus(st.status);
-      if (st.paid || norm === 'paid') {
-        if (db && orderId) {
-          await db.doc('form_payments/' + orderId).set({
-            status: 'paid',
-            paidAtMs: Date.now(),
-            paidAt: FV ? FV.serverTimestamp() : new Date()
-          }, { merge: true }).catch(() => {});
-          await releaseLockDoc('form_payment_locks', existing?.lockKey);
-          await recordPaymentNotification(orderId, 'paid', {
-            packageName: `Formulir: ${existing?.formTitle || ''}`,
-            userName: existing?.responderName || 'Responden',
-            userEmail: existing?.responderEmail || '',
-            amount: st.amount || existing?.amount,
-            source: 'formulir'
-          });
-        }
-        return res.json({ paid: true, status: 'PAID', amount: st.amount || existing?.amount, mode: 'gateway' });
-      }
-      if (norm === 'expired' || norm === 'failed' || norm === 'cancelled') {
-        if (db && orderId) {
-          await db.doc('form_payments/' + orderId).set({ status: norm, updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
-          await releaseLockDoc('form_payment_locks', existing?.lockKey);
-        }
-        return res.json({ paid: false, status: norm.toUpperCase(), amount: st.amount || existing?.amount });
-      }
-      return res.json({ paid: false, status: st.status || 'PENDING', mode: 'gateway' });
+      const recRes = await reconcileSourceOrder({
+        collectionName: 'form_payments',
+        lockCollectionName: 'form_payment_locks',
+        orderId: orderId || existing?.orderId,
+        savedOrder: existing || { expectedAmount: st.amount, amount: st.amount, gatewayId: gId },
+        gw: st,
+        sourceChannel: 'formulir'
+      });
+      return res.json({
+        paid: !!recRes.paid,
+        rejected: !!recRes.rejected,
+        needsRefund: !!recRes.needsRefund,
+        refundStatus: recRes.refundStatus,
+        rejectionReason: recRes.rejectionReason,
+        expectedAmount: recRes.expectedAmount,
+        receivedAmount: recRes.receivedAmount,
+        status: recRes.status,
+        amount: recRes.amount || existing?.amount,
+        mode: 'gateway'
+      });
     } catch (err) {
       console.warn('Kaskuy check-form warn:', err.message);
     }
@@ -1217,6 +1955,15 @@ async function handleCheckFormPayment(req, res, raw) {
     if (db && orderId) {
       await db.doc('form_payments/' + orderId).set({ status: 'expired', updatedAt: FV ? FV.serverTimestamp() : new Date() }, { merge: true }).catch(() => {});
       await releaseLockDoc('form_payment_locks', existing.lockKey);
+      await upsertPaymentAudit(orderId, {
+        status: 'expired',
+        systemDecision: 'KEDALUWARSA (> 15 MENIT)'
+      }, {
+        status: 'expired',
+        title: 'Kedaluwarsa Setelah 15 Menit',
+        detail: `Tagihan formulir ${orderId} kedaluwarsa.`,
+        actor: 'Sistem Kunci 15 Menit'
+      });
     }
     return res.json({ paid: false, status: 'EXPIRED', amount: existing.amount });
   }
@@ -1265,20 +2012,69 @@ async function handleFallbackFormPayment(req, res, raw) {
 
   if (db) {
     try {
+      const paidAtMs = Date.now();
+      const fbAmount = existing?.amount || Number(body.amount) || 0;
+      const fbLabel = `Formulir (Fallback): ${existing?.formTitle || slug || orderId}`;
+      const fbName = existing?.responderName || body.responderName || 'Responden';
+      const fbEmail = existing?.responderEmail || '';
       await db.doc('form_payments/' + orderId).set({
         status: 'paid_fallback',
         fallbackReason: body.reason || (isSimMode ? 'Verifikasi Fallback Sistem (Non-Gateway)' : 'Konfirmasi Fallback dengan Bukti Transfer'),
         proofImage,
-        paidAtMs: Date.now(),
+        receivedAmount: fbAmount,
+        expectedAmount: existing?.expectedAmount || fbAmount,
+        deltaAmount: 0,
+        paidAtMs,
         paidAt: FV ? FV.serverTimestamp() : new Date(),
         updatedAt: FV ? FV.serverTimestamp() : new Date()
       }, { merge: true });
       await releaseLockDoc('form_payment_locks', existing?.lockKey);
+      await upsertPaymentAudit(orderId, {
+        sourceCollection: 'form_payments',
+        sourceChannel: 'formulir_fallback',
+        payerName: fbName,
+        payerEmail: fbEmail,
+        receivedAmount: fbAmount,
+        expectedAmount: existing?.expectedAmount || fbAmount,
+        deltaAmount: 0,
+        amount: fbAmount,
+        label: fbLabel,
+        proofImage,
+        status: 'paid_fallback',
+        systemDecision: 'DITERIMA VIA FALLBACK / BUKTI BAYAR',
+        needsRefund: false,
+        refundStatus: 'none',
+        paidAtMs
+      }, {
+        status: 'paid_fallback',
+        title: 'Dikonfirmasi via Fallback Sistem',
+        detail: body.reason || `Nominal ${formatRpServer(fbAmount)} dikirim via konfirmasi fallback formulir.`,
+        expectedAmount: existing?.expectedAmount || fbAmount,
+        receivedAmount: fbAmount,
+        actor: 'Sistem Fallback Formulir'
+      });
+      await syncConfirmedFinanceLog(orderId, {
+        gatewayId: existing?.gatewayId || '',
+        payerName: fbName,
+        payerEmail: fbEmail,
+        baseAmount: (existing?.baseAmount || 0) + (existing?.itemsTotal || 0),
+        adminFee: existing?.adminFee || 0,
+        uniqueCode: existing?.uniqueCode || 0,
+        expectedAmount: existing?.expectedAmount || fbAmount,
+        receivedAmount: fbAmount,
+        amount: fbAmount,
+        type: fbLabel,
+        channel: 'formulir_fallback',
+        lineItems: existing?.lineItems || [],
+        verifiedByGateway: false,
+        adminName: 'Fallback Sistem / Bukti Manual',
+        paidAtMs
+      });
       await recordPaymentNotification(orderId, 'paid', {
-        packageName: `Formulir (Fallback): ${existing?.formTitle || slug || orderId}`,
-        userName: existing?.responderName || body.responderName || 'Responden',
-        userEmail: existing?.responderEmail || '',
-        amount: existing?.amount || Number(body.amount) || 0,
+        packageName: fbLabel,
+        userName: fbName,
+        userEmail: fbEmail,
+        amount: fbAmount,
         source: 'formulir_fallback'
       });
     } catch (err) {
@@ -1289,8 +2085,8 @@ async function handleFallbackFormPayment(req, res, raw) {
   return res.json({ ok: true, paid: true, status: 'PAID_FALLBACK', mode: 'fallback_system' });
 }
 
-/* ===== settle: tandai lunas (idempoten, selalu konfirmasi ke gateway) ===== */
-async function settle(orderId) {
+/* ===== settle: tandai lunas / tolak mismatch (idempoten, konfirmasi ke gateway atau payload webhook) ===== */
+async function settle(orderId, webhookRawData = null) {
   if (!db) return { error: 'Database belum aktif', code: 500 };
   const pRef = db.doc('payments/' + orderId);
   const p = (await pRef.get()).data();
@@ -1299,62 +2095,71 @@ async function settle(orderId) {
     const cRef = db.doc('checkout_orders/' + orderId);
     const c = (await cRef.get()).data();
     if (c) {
-      if (c.status === 'paid') return { paid: true, status: 'PAID' };
-      if (c.gatewayId && process.env.KASKUY_API_KEY && !c.gatewayId.startsWith('SIM-')) {
-        const st = await gwStatus(c.gatewayId);
-        const normC = normalizePayStatus(st.status);
-        if (st.paid || normC === 'paid') {
-          await cRef.update({ status: 'paid', paidAt: FV.serverTimestamp() });
-          await releaseLockDoc('checkout_locks', c.lockKey);
-          await recordPaymentNotification(orderId, 'paid', {
-            packageName: c.packageName, userName: c.userName, userEmail: c.userEmail, userPhone: c.userPhone, amount: c.amount, source: 'checkout'
-          });
-          return { paid: true, status: 'PAID' };
-        }
-        if (normC === 'expired' || normC === 'failed' || normC === 'cancelled') {
-          await cRef.update({ status: normC, updatedAt: FV.serverTimestamp() });
-          await releaseLockDoc('checkout_locks', c.lockKey);
-          await recordPaymentNotification(orderId, normC, {
-            packageName: c.packageName, userName: c.userName, userEmail: c.userEmail, amount: c.amount, source: 'checkout'
-          });
-          return { paid: false, status: normC.toUpperCase() };
-        }
+      const savedStC = normalizePayStatus(c.status);
+      if (savedStC === 'paid' && !webhookRawData) return { paid: true, status: 'PAID' };
+      let gw = null;
+      if (webhookRawData) {
+        gw = parseGatewayPayloadDetails(webhookRawData, c.gatewayId || webhookRawData.payment_id || '');
+      } else if (c.gatewayId && process.env.KASKUY_API_KEY && !c.gatewayId.startsWith('SIM-')) {
+        gw = await gwStatus(c.gatewayId);
       }
-      return { paid: false, status: (c.status || 'pending').toUpperCase() };
+      if (gw) {
+        return await reconcileSourceOrder({
+          collectionName: 'checkout_orders',
+          lockCollectionName: 'checkout_locks',
+          orderId,
+          savedOrder: c,
+          gw,
+          sourceChannel: c.sourceChannel || 'checkout'
+        });
+      }
+      return { paid: savedStC === 'paid', status: (c.status || 'pending').toUpperCase() };
     }
     const fRef = db.doc('form_payments/' + orderId);
     const f = (await fRef.get()).data();
     if (f) {
-      if (f.status === 'paid' || f.status === 'paid_fallback') return { paid: true, status: f.status.toUpperCase() };
-      if (f.gatewayId && process.env.KASKUY_API_KEY && !String(f.gatewayId).startsWith('SIM-')) {
-        const st = await gwStatus(f.gatewayId);
-        const normF = normalizePayStatus(st.status);
-        if (st.paid || normF === 'paid') {
-          await fRef.set({ status: 'paid', paidAtMs: Date.now(), paidAt: FV.serverTimestamp() }, { merge: true });
-          await releaseLockDoc('form_payment_locks', f.lockKey);
-          await recordPaymentNotification(orderId, 'paid', {
-            packageName: `Formulir: ${f.formTitle || f.slug}`, userName: f.responderName, userEmail: f.responderEmail, amount: f.amount, source: 'formulir'
-          });
-          return { paid: true, status: 'PAID' };
-        }
-        if (normF === 'expired' || normF === 'failed' || normF === 'cancelled') {
-          await fRef.set({ status: normF, updatedAt: FV.serverTimestamp() }, { merge: true });
-          await releaseLockDoc('form_payment_locks', f.lockKey);
-          await recordPaymentNotification(orderId, normF, {
-            packageName: `Formulir: ${f.formTitle || f.slug}`, userName: f.responderName, userEmail: f.responderEmail, amount: f.amount, source: 'formulir'
-          });
-          return { paid: false, status: normF.toUpperCase() };
-        }
+      const savedStF = normalizePayStatus(f.status);
+      if ((savedStF === 'paid' || savedStF === 'paid_fallback') && !webhookRawData) {
+        return { paid: true, status: f.status.toUpperCase() };
       }
-      return { paid: false, status: (f.status || 'pending').toUpperCase() };
+      let gw = null;
+      if (webhookRawData) {
+        gw = parseGatewayPayloadDetails(webhookRawData, f.gatewayId || webhookRawData.payment_id || '');
+      } else if (f.gatewayId && process.env.KASKUY_API_KEY && !String(f.gatewayId).startsWith('SIM-')) {
+        gw = await gwStatus(f.gatewayId);
+      }
+      if (gw) {
+        return await reconcileSourceOrder({
+          collectionName: 'form_payments',
+          lockCollectionName: 'form_payment_locks',
+          orderId,
+          savedOrder: f,
+          gw,
+          sourceChannel: 'formulir'
+        });
+      }
+      return { paid: savedStF === 'paid', status: (f.status || 'pending').toUpperCase() };
     }
     return { error: 'order tidak dikenal', code: 404 };
   }
 
-  if (p.status === 'paid') return { paid: true, status: 'PAID' };
-  if (!p.gatewayId || String(p.gatewayId).startsWith('SIM-') || !process.env.KASKUY_API_KEY) {
+  if (p.status === 'paid' && !webhookRawData) return { paid: true, status: 'PAID' };
+
+  let gw = null;
+  if (webhookRawData) {
+    gw = parseGatewayPayloadDetails(webhookRawData, p.gatewayId || webhookRawData.payment_id || '');
+  } else if (!p.gatewayId || String(p.gatewayId).startsWith('SIM-') || !process.env.KASKUY_API_KEY) {
     if (p.expiresAtMs && Date.now() > Number(p.expiresAtMs)) {
       await pRef.set({ status: 'expired', updatedAt: FV.serverTimestamp() }, { merge: true }).catch(() => {});
+      await upsertPaymentAudit(orderId, {
+        status: 'expired',
+        systemDecision: 'KEDALUWARSA (> 15 MENIT)'
+      }, {
+        status: 'expired',
+        title: 'Kedaluwarsa Setelah 15 Menit',
+        detail: `Tagihan siswa ${orderId} kedaluwarsa.`,
+        actor: 'Sistem Kunci 15 Menit'
+      });
       await db.doc('users/' + p.uid).update({
         pendingInvoice: FV.delete(),
         paymentStatus: 'expired',
@@ -1363,32 +2168,166 @@ async function settle(orderId) {
       return { paid: false, status: 'EXPIRED' };
     }
     return { paid: false, status: 'PENDING' };
+  } else {
+    gw = await gwStatus(p.gatewayId);
   }
 
-  const st = await gwStatus(p.gatewayId);
-  const normStatus = normalizePayStatus(st.status);
-  if (normStatus === 'expired' || normStatus === 'failed' || normStatus === 'cancelled') {
+  const uSnapInfo = await db.doc('users/' + p.uid).get().catch(() => null);
+  const uInfo = (uSnapInfo && uSnapInfo.exists) ? (uSnapInfo.data() || {}) : {};
+  const studentName = p.userName || uInfo.name || gw?.gatewayMeta?.payerName || 'Siswa Cendekia';
+  const studentEmail = p.userEmail || uInfo.email || '';
+  const studentPhone = p.userPhone || uInfo.phone || '';
+  const studentSem = p.semester || uInfo.semester || (p.stage === 'ujian' ? 1 : 3);
+  const evalRes = evaluateGatewayOutcome({ savedOrder: p, gw });
+  const gMeta = gw?.gatewayMeta || {};
+
+  if (evalRes.outcome === 'rejected') {
+    const hookRes = await triggerAutoRefundHook(orderId, {
+      gatewayId: p.gatewayId || gMeta.paymentId || '',
+      expectedAmount: evalRes.expectedAmount,
+      receivedAmount: evalRes.receivedAmount,
+      deltaAmount: evalRes.deltaAmount,
+      reason: evalRes.rejectionReason,
+      payerName: studentName,
+      payerEmail: studentEmail,
+      payerPhone: studentPhone,
+      uid: p.uid
+    });
+    await pRef.set({
+      status: evalRes.status,
+      receivedAmount: evalRes.receivedAmount,
+      expectedAmount: evalRes.expectedAmount,
+      deltaAmount: evalRes.deltaAmount,
+      gatewayMeta: gMeta,
+      rejectionReason: evalRes.rejectionReason,
+      needsRefund: hookRes.refundStatus !== 'refunded',
+      refundStatus: hookRes.refundStatus,
+      refundAmount: evalRes.refundAmount,
+      refundReason: evalRes.rejectionReason,
+      refundRef: hookRes.refundRef || '',
+      refundNote: hookRes.note,
+      rejectedAtMs: Date.now(),
+      updatedAt: FV.serverTimestamp()
+    }, { merge: true }).catch(() => {});
+    await db.doc('users/' + p.uid).update(p.stage === 'ujian'
+      ? { pendingInvoice: FV.delete(), paymentStatus: evalRes.status, pendingAmount: 0 }
+      : { pendingInvoice: FV.delete(), sem3_paymentStatus: evalRes.status, sem3_pendingAmount: 0 }
+    ).catch(() => {});
+    await upsertPaymentAudit(orderId, {
+      sourceCollection: 'payments',
+      sourceChannel: p.sourceChannel || (p.stage === 'ujian' ? 'ujian' : 'sem3'),
+      gatewayId: p.gatewayId || gMeta.paymentId || '',
+      payerName: studentName,
+      payerEmail: studentEmail,
+      payerPhone: studentPhone,
+      payerUid: p.uid,
+      payerSemester: studentSem,
+      payerBank: gMeta.issuer || gMeta.paymentMethod || '',
+      rrn: gMeta.rrn || '',
+      gatewayMeta: gMeta,
+      baseAmount: p.baseAmount || 0,
+      adminFee: 0,
+      uniqueCode: p.uniqueCode || 0,
+      expectedAmount: evalRes.expectedAmount,
+      receivedAmount: evalRes.receivedAmount,
+      deltaAmount: evalRes.deltaAmount,
+      amount: evalRes.receivedAmount,
+      label: p.label || 'Tagihan Siswa',
+      status: evalRes.status,
+      systemDecision: 'DITOLAK OTOMATIS (PERLU PENGEMBALIAN DANA)',
+      rejectionReason: evalRes.rejectionReason,
+      needsRefund: hookRes.refundStatus !== 'refunded',
+      refundStatus: hookRes.refundStatus,
+      refundAmount: evalRes.refundAmount,
+      refundReason: evalRes.rejectionReason,
+      refundRef: hookRes.refundRef || '',
+      refundNote: hookRes.note,
+      rejectedAtMs: Date.now(),
+      expiresAtMs: p.expiresAtMs || 0
+    }, {
+      status: evalRes.status,
+      title: 'Ditolak Sistem • Antre Pengembalian Dana',
+      detail: `${evalRes.rejectionReason} Status refund: ${hookRes.refundStatus}.`,
+      expectedAmount: evalRes.expectedAmount,
+      receivedAmount: evalRes.receivedAmount,
+      actor: 'Sistem Validasi Otomatis'
+    });
+    await recordPaymentNotification(orderId, evalRes.status, {
+      packageName: `[DITOLAK / PERLU REFUND] ${p.label || 'Tagihan Siswa'}`,
+      userName: studentName,
+      userEmail: studentEmail,
+      userPhone: studentPhone,
+      uid: p.uid,
+      amount: evalRes.receivedAmount,
+      source: p.stage || 'qris',
+      reason: evalRes.rejectionReason
+    });
+    return {
+      paid: false,
+      rejected: true,
+      needsRefund: true,
+      refundStatus: hookRes.refundStatus,
+      status: evalRes.status.toUpperCase(),
+      expectedAmount: evalRes.expectedAmount,
+      receivedAmount: evalRes.receivedAmount,
+      rejectionReason: evalRes.rejectionReason
+    };
+  }
+
+  if (evalRes.outcome === 'refunded' || evalRes.outcome === 'refund_processing') {
+    await pRef.set({
+      refundStatus: evalRes.refundStatus,
+      needsRefund: evalRes.needsRefund,
+      refundedAtMs: evalRes.outcome === 'refunded' ? Date.now() : undefined,
+      updatedAt: FV.serverTimestamp()
+    }, { merge: true }).catch(() => {});
+    await upsertPaymentAudit(orderId, {
+      refundStatus: evalRes.refundStatus,
+      needsRefund: evalRes.needsRefund,
+      refundAmount: evalRes.receivedAmount
+    }, {
+      status: evalRes.refundStatus,
+      title: evalRes.outcome === 'refunded' ? 'Dana Dikembalikan (Gateway)' : 'Pengembalian Dana Diproses',
+      detail: `Gateway melaporkan status ${evalRes.refundStatus}.`,
+      actor: 'KasKuy Gateway'
+    });
+    return { paid: false, rejected: true, status: evalRes.status.toUpperCase() };
+  }
+
+  if (evalRes.outcome === 'terminal_unpaid') {
+    const normStatus = evalRes.status;
     await pRef.set({ status: normStatus, updatedAt: FV.serverTimestamp() }, { merge: true });
-    await db.doc('users/' + p.uid).update({
-      pendingInvoice: FV.delete(),
-      paymentStatus: normStatus,
-      sem3_paymentStatus: normStatus
-    }).catch(() => {});
+    await db.doc('users/' + p.uid).update(p.stage === 'ujian'
+      ? { pendingInvoice: FV.delete(), paymentStatus: normStatus }
+      : { pendingInvoice: FV.delete(), sem3_paymentStatus: normStatus }
+    ).catch(() => {});
+    await upsertPaymentAudit(orderId, {
+      status: normStatus,
+      systemDecision: normStatus === 'expired' ? 'KEDALUWARSA (> 15 MENIT)' : 'GAGAL / DIBATALKAN'
+    }, {
+      status: normStatus,
+      title: `Transaksi ${normStatus.toUpperCase()}`,
+      detail: `Status gateway diperbarui menjadi ${normStatus.toUpperCase()}.`,
+      actor: 'KasKuy Gateway'
+    });
     await recordPaymentNotification(orderId, normStatus, {
       packageName: p.label || 'Tagihan Siswa',
+      userName: studentName,
+      userEmail: studentEmail,
       uid: p.uid,
       amount: p.amount,
       source: p.stage || 'qris'
     });
     return { paid: false, status: normStatus.toUpperCase() };
   }
-  if (!st.paid || (Number.isFinite(st.amount) && st.amount !== p.amount)) return { paid: false, status: st.status };
+
+  if (evalRes.outcome !== 'paid') return { paid: false, status: gw.status || 'PENDING' };
 
   await db.runTransaction(async (t) => {
     const uRef = db.doc('users/' + p.uid);
     const [pSnap, uSnap] = await Promise.all([t.get(pRef), t.get(uRef)]);
     if (pSnap.data().status === 'paid') return;
-    const u = uSnap.data(), now = Date.now();
+    const u = uSnap.data() || {}, now = Date.now();
     let upd = { pendingInvoice: FV.delete() };
     if (p.stage === 'ujian') {
       upd = { ...upd, statusPembayaran: 'Lunas', paymentStatus: 'verified' };
@@ -1403,16 +2342,86 @@ async function settle(orderId) {
         if (!u.sem3_cycle_start) upd.sem3_cycle_start = TS.fromMillis(now);
       }
     }
-    t.update(pRef, { status: 'paid', paidAt: FV.serverTimestamp() });
+    t.update(pRef, {
+      status: 'paid',
+      receivedAmount: evalRes.receivedAmount,
+      expectedAmount: evalRes.expectedAmount,
+      deltaAmount: 0,
+      gatewayMeta: gMeta,
+      needsRefund: false,
+      refundStatus: 'none',
+      paidAtMs: now,
+      paidAt: FV.serverTimestamp()
+    });
     t.update(uRef, upd);
+  });
+
+  const paidAtMs = Date.now();
+  const financeType = p.stage === 'ujian'
+    ? 'QRIS Ujian (Otomatis)'
+    : (p.stage === 'cicilan1' ? 'SPP Cicilan Tahap 1 (50%)' : (p.stage === 'cicilan2' ? 'SPP Cicilan Tahap 2 (Pelunasan)' : 'SPP Lunas Penuh'));
+  await upsertPaymentAudit(orderId, {
+    sourceCollection: 'payments',
+    sourceChannel: p.sourceChannel || (p.stage === 'ujian' ? 'ujian' : 'sem3'),
+    gatewayId: p.gatewayId || gMeta.paymentId || '',
+    payerName: studentName,
+    payerEmail: studentEmail,
+    payerPhone: studentPhone,
+    payerUid: p.uid,
+    payerSemester: studentSem,
+    payerBank: gMeta.issuer || gMeta.paymentMethod || '',
+    rrn: gMeta.rrn || '',
+    gatewayMeta: gMeta,
+    baseAmount: p.baseAmount || 0,
+    adminFee: 0,
+    uniqueCode: p.uniqueCode || 0,
+    expectedAmount: evalRes.expectedAmount,
+    receivedAmount: evalRes.receivedAmount,
+    deltaAmount: 0,
+    amount: evalRes.receivedAmount,
+    label: p.label || financeType,
+    status: 'paid',
+    systemDecision: 'DITERIMA OTOMATIS (NOMINAL SESUAI)',
+    rejectionReason: '',
+    needsRefund: false,
+    refundStatus: 'none',
+    paidAtMs,
+    expiresAtMs: p.expiresAtMs || 0
+  }, {
+    status: 'paid',
+    title: 'Pembayaran Diverifikasi Lunas',
+    detail: `Dana masuk ${formatRpServer(evalRes.receivedAmount)} sesuai tagihan via ${gMeta.issuer || gMeta.paymentMethod || 'QRIS KasKuy'}. Status akademik siswa otomatis diaktifkan.`,
+    expectedAmount: evalRes.expectedAmount,
+    receivedAmount: evalRes.receivedAmount,
+    actor: 'KasKuy Gateway'
+  });
+  await syncConfirmedFinanceLog(orderId, {
+    gatewayId: p.gatewayId || gMeta.paymentId || '',
+    payerName: studentName,
+    payerEmail: studentEmail,
+    payerPhone: studentPhone,
+    payerUid: p.uid,
+    semester: studentSem,
+    baseAmount: p.baseAmount || 0,
+    adminFee: 0,
+    uniqueCode: p.uniqueCode || 0,
+    expectedAmount: evalRes.expectedAmount,
+    receivedAmount: evalRes.receivedAmount,
+    amount: evalRes.receivedAmount,
+    type: financeType,
+    channel: p.stage === 'ujian' ? 'ujian' : 'sem3',
+    paidAtMs
   });
   await recordPaymentNotification(orderId, 'paid', {
     packageName: p.label || 'Tagihan Siswa',
+    userName: studentName,
+    userEmail: studentEmail,
+    userPhone: studentPhone,
     uid: p.uid,
-    amount: p.amount,
+    amount: evalRes.receivedAmount,
     source: p.stage || 'qris'
   });
-  return { paid: true, status: 'PAID' };
+  return { paid: true, status: 'PAID', amount: evalRes.receivedAmount };
 }
 
 /* ===== action: webhook (dipanggil Kaskuy) ===== */
@@ -1426,7 +2435,7 @@ async function handleWebhook(req, res, raw) {
   }
   const body = JSON.parse(raw || '{}');
   const d = body.data || body;
-  let orderId = d.invoice || d.order_id;
+  let orderId = d.invoice || d.order_id || d.reference_id;
   if (!orderId && d.payment_id && db) {
     const q = await db.collection('payments').where('gatewayId', '==', d.payment_id).limit(1).get();
     if (!q.empty) orderId = q.docs[0].id;
@@ -1440,9 +2449,9 @@ async function handleWebhook(req, res, raw) {
     }
   }
   if (!orderId) return res.status(400).json({ error: 'invoice/payment_id kosong' });
-  const r = await settle(orderId);
+  const r = await settle(orderId, d);
   if (r.error) return res.status(r.code).json({ error: r.error });
-  res.json({ ok: true });
+  res.json({ ok: true, status: r.status || 'OK', rejected: !!r.rejected, needsRefund: !!r.needsRefund });
 }
 
 /* ===== action: check (dipanggil halaman tiap 10 dtk sebagai cadangan webhook) ===== */
@@ -1457,7 +2466,343 @@ async function handleCheck(req, res) {
   const p = u && u.pendingInvoice;
   if (!p) return res.json({ paid: false });
   const r = await settle(p.orderId);
-  res.json({ paid: !!r.paid, status: r.status || null });
+  res.json({
+    paid: !!r.paid,
+    rejected: !!r.rejected,
+    needsRefund: !!r.needsRefund,
+    refundStatus: r.refundStatus,
+    rejectionReason: r.rejectionReason,
+    expectedAmount: r.expectedAmount,
+    receivedAmount: r.receivedAmount,
+    status: r.status || null
+  });
+}
+
+/* ===== ADMIN FINANCE ENDPOINTS ===== */
+function buildUnifiedOrderRow(sourceCollection, docId, d = {}, userMap = {}) {
+  const orderId = String(d.orderId || docId);
+  const uid = String(d.payerUid || d.uid || d.studentUid || '');
+  const uProfile = uid && userMap[uid] ? userMap[uid] : {};
+  const rawStatus = String(d.status || (d.adminName ? 'paid' : 'pending'));
+  const normStatus = normalizePayStatus(rawStatus);
+  const baseAmt = Math.round(Number(d.baseAmount ?? ((d.itemsTotal || 0) > 0 ? 0 : d.amount) ?? 0));
+  const itemsTot = Math.round(Number(d.itemsTotal || 0));
+  const principal = (sourceCollection === 'form_payments' && (baseAmt || itemsTot))
+    ? (baseAmt + itemsTot)
+    : Math.round(Number(d.baseAmount ?? 0));
+  const adminFee = Math.round(Number(d.adminFee || 0));
+  const uniqueCode = Math.round(Number(d.uniqueCode || 0));
+  const expectedAmount = Math.round(Number(d.expectedAmount ?? d.amount ?? 0));
+  const receivedAmount = Math.round(Number(
+    d.receivedAmount !== undefined
+      ? d.receivedAmount
+      : ((normStatus === 'paid' || normStatus === 'paid_fallback') ? expectedAmount : 0)
+  ));
+  const deltaAmount = d.deltaAmount !== undefined
+    ? Math.round(Number(d.deltaAmount))
+    : ((receivedAmount > 0 && expectedAmount > 0) ? (receivedAmount - expectedAmount) : 0);
+
+  let sourceChannel = String(d.sourceChannel || d.channel || d.source || '').toLowerCase();
+  if (!sourceChannel) {
+    if (sourceCollection === 'form_payments') sourceChannel = 'formulir';
+    else if (sourceCollection === 'payments') sourceChannel = d.stage === 'ujian' ? 'ujian' : 'sem3';
+    else if (sourceCollection === 'checkout_orders') sourceChannel = /upgrade|perpanjang/i.test(d.packageName || '') ? 'upgrade' : (/denda|withdrawal/i.test(d.packageName || '') ? 'denda' : 'checkout');
+    else sourceChannel = 'manual_admin';
+  }
+
+  const label = d.label || d.packageName || (d.formTitle ? `Formulir: ${d.formTitle}` : '') || d.type || 'Pembayaran QRIS';
+  const refundStatus = String(d.refundStatus || (d.needsRefund ? 'needs_refund' : (normStatus === 'refunded' ? 'refunded' : 'none')));
+  const needsRefund = d.needsRefund !== undefined
+    ? Boolean(d.needsRefund && refundStatus !== 'refunded')
+    : (normStatus.startsWith('rejected') && refundStatus !== 'refunded');
+  const createdAtMs = toMs(d.createdAtMs || d.createdAt || d.timestamp) || Date.now();
+  const paidAtMs = toMs(d.paidAtMs || d.paidAt);
+  const updatedAtMs = toMs(d.updatedAtMs || d.updatedAt) || paidAtMs || createdAtMs;
+
+  let systemDecision = d.systemDecision || '';
+  if (!systemDecision) {
+    if (normStatus === 'paid') systemDecision = sourceCollection === 'finance_logs' ? (d.adminName || 'TERVERIFIKASI') : 'DITERIMA OTOMATIS (NOMINAL SESUAI)';
+    else if (normStatus === 'paid_fallback') systemDecision = 'DITERIMA VIA FALLBACK / BUKTI BAYAR';
+    else if (normStatus === 'rejected_mismatch') systemDecision = 'DITOLAK SISTEM (DANA TIDAK SESUAI)';
+    else if (normStatus === 'rejected_duplicate') systemDecision = 'DITOLAK SISTEM (PEMBAYARAN GANDA)';
+    else if (normStatus === 'rejected_cancelled') systemDecision = 'DITOLAK SISTEM (INVOICE SUDAH DIBATALKAN)';
+    else if (normStatus === 'refunded') systemDecision = 'DANA DIKEMBALIKAN (REFUNDED)';
+    else if (normStatus === 'refund_processing') systemDecision = 'PENGEMBALIAN DANA DIPROSES';
+    else if (normStatus === 'expired') systemDecision = 'KEDALUWARSA (> 15 MENIT)';
+    else if (normStatus === 'cancelled') systemDecision = 'DIBATALKAN';
+    else if (normStatus === 'failed') systemDecision = 'GAGAL DI GATEWAY';
+    else systemDecision = 'MENUNGGU PEMBAYARAN';
+  }
+
+  return {
+    orderId,
+    gatewayId: String(d.gatewayId || d.gatewayMeta?.paymentId || ''),
+    sourceCollection,
+    sourceChannel,
+    payerName: d.payerName || d.userName || d.responderName || d.studentName || uProfile.name || 'Pembayar Cendekia',
+    payerEmail: d.payerEmail || d.userEmail || d.responderEmail || d.studentEmail || uProfile.email || '',
+    payerPhone: d.payerPhone || d.userPhone || d.studentPhone || uProfile.phone || '',
+    payerUid: uid,
+    payerSemester: d.payerSemester || d.semester || uProfile.semester || '-',
+    payerBank: d.payerBank || d.gatewayMeta?.issuer || d.gatewayMeta?.paymentMethod || '',
+    rrn: d.rrn || d.gatewayMeta?.rrn || '',
+    baseAmount: principal,
+    adminFee,
+    uniqueCode,
+    expectedAmount,
+    receivedAmount,
+    deltaAmount,
+    amount: expectedAmount,
+    label,
+    slug: d.slug || '',
+    lineItems: Array.isArray(d.lineItems) ? d.lineItems : [],
+    status: normStatus,
+    systemDecision,
+    rejectionReason: d.rejectionReason || d.cancelReason || '',
+    needsRefund,
+    refundStatus,
+    refundAmount: Math.round(Number(d.refundAmount ?? (needsRefund || refundStatus === 'refunded' ? (receivedAmount || expectedAmount) : 0))),
+    refundReason: d.refundReason || '',
+    refundRef: d.refundRef || '',
+    refundNote: d.refundNote || '',
+    refundedBy: d.refundedBy || '',
+    refundedAtMs: toMs(d.refundedAtMs),
+    hasProofImage: Boolean(d.proofImage || d.hasProofImage),
+    expiresAtMs: Number(d.expiresAtMs || 0),
+    createdAtMs,
+    paidAtMs,
+    rejectedAtMs: toMs(d.rejectedAtMs),
+    updatedAtMs,
+    timeline: Array.isArray(d.timeline) ? d.timeline : [],
+    gatewayMeta: d.gatewayMeta || {}
+  };
+}
+
+function mergeAuditRows(baseRow, auditRow) {
+  if (!baseRow) return auditRow;
+  if (!auditRow) return baseRow;
+  const pickNonEmpty = (a, b) => (a !== undefined && a !== null && a !== '' && a !== '-' ? a : b);
+  return {
+    ...baseRow,
+    ...auditRow,
+    payerName: pickNonEmpty(auditRow.payerName, baseRow.payerName),
+    payerEmail: pickNonEmpty(auditRow.payerEmail, baseRow.payerEmail),
+    payerPhone: pickNonEmpty(auditRow.payerPhone, baseRow.payerPhone),
+    payerUid: pickNonEmpty(auditRow.payerUid, baseRow.payerUid),
+    payerSemester: pickNonEmpty(auditRow.payerSemester, baseRow.payerSemester),
+    payerBank: pickNonEmpty(auditRow.payerBank, baseRow.payerBank),
+    rrn: pickNonEmpty(auditRow.rrn, baseRow.rrn),
+    gatewayId: pickNonEmpty(auditRow.gatewayId, baseRow.gatewayId),
+    lineItems: (auditRow.lineItems && auditRow.lineItems.length) ? auditRow.lineItems : baseRow.lineItems,
+    hasProofImage: Boolean(auditRow.hasProofImage || baseRow.hasProofImage),
+    timeline: (auditRow.timeline && auditRow.timeline.length) ? auditRow.timeline : baseRow.timeline,
+    updatedAtMs: Math.max(auditRow.updatedAtMs || 0, baseRow.updatedAtMs || 0)
+  };
+}
+
+async function handleAdminPaymentLedger(req, res, raw) {
+  await verifyAdminCaller(req);
+  const body = JSON.parse(raw || '{}');
+
+  const safeGet = (q) => q.get().catch(() => ({ docs: [] }));
+  const [auditSnap, checkoutSnap, formSnap, paySnap, logSnap] = await Promise.all([
+    safeGet(db.collection('payment_audit').limit(300)),
+    safeGet(db.collection('checkout_orders').limit(250)),
+    safeGet(db.collection('form_payments').limit(250)),
+    safeGet(db.collection('payments').limit(250)),
+    safeGet(db.collection('finance_logs').limit(250))
+  ]);
+
+  // Lengkapi profil siswa untuk dokumen lama di `payments` yg hanya menyimpan uid
+  const uidsToLookup = new Set();
+  for (const d of paySnap.docs) {
+    const data = d.data() || {};
+    if (data.uid && !data.userName) uidsToLookup.add(data.uid);
+  }
+  const userMap = {};
+  const uidArr = Array.from(uidsToLookup).slice(0, 50);
+  if (uidArr.length) {
+    await Promise.all(uidArr.map(async (u) => {
+      try {
+        const s = await db.doc('users/' + u).get();
+        if (s.exists) userMap[u] = s.data() || {};
+      } catch (_) {}
+    }));
+  }
+
+  const mergedMap = new Map();
+  const putRow = (coll, docId, data) => {
+    const row = buildUnifiedOrderRow(coll, docId, data, userMap);
+    const prev = mergedMap.get(row.orderId);
+    mergedMap.set(row.orderId, prev ? mergeAuditRows(prev, row) : row);
+  };
+
+  for (const d of paySnap.docs) putRow('payments', d.id, d.data() || {});
+  for (const d of formSnap.docs) putRow('form_payments', d.id, d.data() || {});
+  for (const d of checkoutSnap.docs) putRow('checkout_orders', d.id, d.data() || {});
+  for (const d of auditSnap.docs) putRow('payment_audit', d.id, d.data() || {});
+  for (const d of logSnap.docs) {
+    const data = d.data() || {};
+    const key = String(data.orderId || d.id);
+    if (!mergedMap.has(key)) {
+      putRow('finance_logs', d.id, { ...data, orderId: key, status: data.status || 'paid' });
+    }
+  }
+
+  const allItems = Array.from(mergedMap.values()).sort((a, b) => (b.updatedAtMs || b.createdAtMs || 0) - (a.updatedAtMs || a.createdAtMs || 0));
+
+  const summary = {
+    totalTransactions: allItems.length,
+    totalVerifiedPaid: 0,
+    verifiedPaidCount: 0,
+    totalPendingAmount: 0,
+    pendingCount: 0,
+    totalRejectedAmount: 0,
+    rejectedCount: 0,
+    totalNeedsRefundAmount: 0,
+    needsRefundCount: 0,
+    totalRefundedAmount: 0,
+    refundedCount: 0,
+    totalUniqueCodeCollected: 0,
+    totalAdminFeeCollected: 0
+  };
+
+  for (const it of allItems) {
+    const st = it.status;
+    if ((st === 'paid' || st === 'paid_fallback') && it.refundStatus !== 'refunded') {
+      summary.totalVerifiedPaid += (it.receivedAmount || it.expectedAmount);
+      summary.verifiedPaidCount++;
+      summary.totalUniqueCodeCollected += (it.uniqueCode || 0);
+      summary.totalAdminFeeCollected += (it.adminFee || 0);
+    } else if (st === 'pending' || st === 'waiting') {
+      summary.totalPendingAmount += it.expectedAmount;
+      summary.pendingCount++;
+    }
+    if (st.startsWith('rejected') || st === 'failed') {
+      summary.totalRejectedAmount += (it.receivedAmount || it.expectedAmount);
+      summary.rejectedCount++;
+    }
+    if (it.needsRefund && it.refundStatus !== 'refunded') {
+      summary.totalNeedsRefundAmount += (it.refundAmount || it.receivedAmount || it.expectedAmount);
+      summary.needsRefundCount++;
+    }
+    if (it.refundStatus === 'refunded' || st === 'refunded') {
+      summary.totalRefundedAmount += (it.refundAmount || it.receivedAmount || it.expectedAmount);
+      summary.refundedCount++;
+    }
+  }
+
+  const limitNum = Math.min(400, Math.max(20, parseInt(body.limit, 10) || 250));
+  return res.json({
+    ok: true,
+    summary,
+    items: allItems.slice(0, limitNum)
+  });
+}
+
+async function handleAdminSyncGateway(req, res, raw) {
+  await verifyAdminCaller(req);
+  const body = JSON.parse(raw || '{}');
+  const orderId = String(body.orderId || '').trim();
+  if (!orderId) return res.status(400).json({ error: 'orderId wajib diisi' });
+
+  const settleRes = await settle(orderId).catch(err => ({ error: err.message || 'Gagal sinkronisasi gateway', code: 500 }));
+  const [aSnap, pSnap, cSnap, fSnap] = await Promise.all([
+    db.doc('payment_audit/' + orderId).get().catch(() => null),
+    db.doc('payments/' + orderId).get().catch(() => null),
+    db.doc('checkout_orders/' + orderId).get().catch(() => null),
+    db.doc('form_payments/' + orderId).get().catch(() => null)
+  ]);
+
+  let row = null;
+  if (pSnap?.exists) row = buildUnifiedOrderRow('payments', orderId, pSnap.data());
+  if (cSnap?.exists) row = mergeAuditRows(row, buildUnifiedOrderRow('checkout_orders', orderId, cSnap.data()));
+  if (fSnap?.exists) row = mergeAuditRows(row, buildUnifiedOrderRow('form_payments', orderId, fSnap.data()));
+  if (aSnap?.exists) row = mergeAuditRows(row, buildUnifiedOrderRow('payment_audit', orderId, aSnap.data()));
+
+  const proofImage = (fSnap?.exists && fSnap.data()?.proofImage)
+    || (aSnap?.exists && aSnap.data()?.proofImage)
+    || '';
+
+  return res.json({
+    ok: true,
+    syncResult: settleRes,
+    item: row,
+    proofImage
+  });
+}
+
+async function handleAdminUpdateRefund(req, res, raw) {
+  const adminUser = await verifyAdminCaller(req);
+  const body = JSON.parse(raw || '{}');
+  const orderId = String(body.orderId || '').trim();
+  const refundStatus = normalizePayStatus(body.refundStatus || 'needs_refund');
+  const allowedStatuses = new Set(['needs_refund', 'refund_processing', 'refunded', 'none']);
+  const finalRefundSt = allowedStatuses.has(refundStatus) ? refundStatus : String(body.refundStatus || 'needs_refund').toLowerCase();
+  if (!orderId) return res.status(400).json({ error: 'orderId wajib diisi' });
+
+  const refundAmount = Math.max(0, Math.round(Number(body.refundAmount) || 0));
+  const refundRef = String(body.refundRef || '').trim().slice(0, 120);
+  const refundNote = String(body.refundNote || '').trim().slice(0, 400);
+  const nowMs = Date.now();
+
+  const patch = {
+    refundStatus: finalRefundSt,
+    needsRefund: finalRefundSt === 'needs_refund' || finalRefundSt === 'refund_processing',
+    ...(refundAmount > 0 ? { refundAmount } : {}),
+    refundRef,
+    refundNote,
+    ...(finalRefundSt === 'refunded' ? { status: 'refunded', refundedBy: adminUser.name, refundedAtMs: nowMs } : {}),
+    updatedAt: FV ? FV.serverTimestamp() : new Date()
+  };
+
+  for (const coll of ['checkout_orders', 'form_payments', 'payments']) {
+    try {
+      const ref = db.doc(`${coll}/${orderId}`);
+      const s = await ref.get();
+      if (s.exists) await ref.set(patch, { merge: true });
+    } catch (_) {}
+  }
+
+  if (finalRefundSt === 'refunded') {
+    try {
+      const logRef = db.doc('finance_logs/' + orderId);
+      const logSnap = await logRef.get();
+      if (logSnap.exists) {
+        await logRef.set({
+          status: 'REFUNDED',
+          refundedOriginalAmount: logSnap.data()?.amount || 0,
+          amount: 0,
+          refundRef,
+          refundedBy: adminUser.name,
+          refundedAtMs: nowMs
+        }, { merge: true });
+      }
+    } catch (_) {}
+  }
+
+  const decisionText = finalRefundSt === 'refunded'
+    ? 'DANA DIKEMBALIKAN (REFUNDED)'
+    : (finalRefundSt === 'refund_processing' ? 'PENGEMBALIAN DANA SEDANG DIPROSES' : 'ANTREAN PENGEMBALIAN DANA');
+
+  await upsertPaymentAudit(orderId, {
+    ...patch,
+    systemDecision: decisionText
+  }, {
+    status: finalRefundSt,
+    title: finalRefundSt === 'refunded' ? 'Pengembalian Dana Selesai' : 'Status Pengembalian Dana Diperbarui',
+    detail: `Admin ${adminUser.name} mengubah status refund -> ${finalRefundSt}${refundRef ? ` (Ref: ${refundRef})` : ''}${refundNote ? ` — ${refundNote}` : ''}`,
+    actor: adminUser.name
+  });
+
+  await recordPaymentNotification(orderId, finalRefundSt === 'refunded' ? 'refunded' : 'rejected_mismatch', {
+    packageName: `Update Refund ${orderId}`,
+    userName: adminUser.name,
+    amount: refundAmount,
+    reason: refundNote || refundRef || decisionText
+  });
+
+  return res.json({ ok: true, orderId, refundStatus: finalRefundSt, systemDecision: decisionText });
 }
 
 /* ===== router ===== */
@@ -1477,10 +2822,13 @@ export default async function handler(req, res) {
     if (action === 'check-form') return await handleCheckFormPayment(req, res, raw);
     if (action === 'fallback-form') return await handleFallbackFormPayment(req, res, raw);
     if (action === 'webhook') return await handleWebhook(req, res, raw);
+    if (action === 'admin-payment-ledger') return await handleAdminPaymentLedger(req, res, raw);
+    if (action === 'admin-sync-gateway') return await handleAdminSyncGateway(req, res, raw);
+    if (action === 'admin-update-refund') return await handleAdminUpdateRefund(req, res, raw);
     res.status(400).json({ error: 'action tidak dikenal' });
   } catch (e) {
     console.error(e);
-    res.status(500).json({ error: e.message || 'internal' });
+    res.status(e.statusCode || 500).json({ error: e.message || 'internal' });
   }
 }
 export const config = { api: { bodyParser: false } };
