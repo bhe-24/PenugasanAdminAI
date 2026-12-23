@@ -119,6 +119,13 @@
 
         <!-- TAB 1 -->
         <div id="tab-form" class="tab-content pub-card active">
+            <div style="background:#f0f6fc; border:1.5px solid #bfdbfe; border-radius:12px; padding:12px 14px; margin-bottom:14px;">
+                <label for="mouCatalogSelect" style="display:block; font-size:0.78rem; font-weight:800; color:#003366; margin-bottom:5px;"><i class="fa-solid fa-database"></i> Tarik Data dari Katalog Penerbitan (opsional)</label>
+                <select id="mouCatalogSelect" class="form-control">
+                    <option value="">— Input Manual (Tanpa Link Katalog) —</option>
+                </select>
+                <div style="font-size:0.7rem; color:#475569; margin-top:4px;">Jika memilih buku dari katalog, nomor MOU final akan otomatis disinkronkan kembali ke buku tersebut.</div>
+            </div>
             <div class="section-divider" style="margin-top:0;"><i class="fa-solid fa-layer-group"></i> Klasifikasi Penerbitan</div>
             <div class="mou-klas-grid">
                 <label class="radio-card selected" id="opt-gratis" onclick="selectKlasifikasi('gratis')">
@@ -320,10 +327,33 @@
         }
 
         const todayStr = () => { const t = new Date(); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+        let mouCatalogList = [];
+        let selectedCatalogBookId = '';
+
+        async function loadMouCatalog() {
+            try {
+                const snap = await getDocs(collection(db, 'publishing_catalog'));
+                mouCatalogList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                const sel = document.getElementById('mouCatalogSelect');
+                if (sel) {
+                    sel.innerHTML = `<option value="">— Input Manual (Tanpa Link Katalog) —</option>` +
+                        mouCatalogList.map(b => `<option value="${b.id}">${(b.judul || 'Tanpa Judul')} — ${(b.penulis || '-')}</option>`).join('');
+                    sel.onchange = (e) => {
+                        selectedCatalogBookId = e.target.value || '';
+                        const found = mouCatalogList.find(x => x.id === selectedCatalogBookId);
+                        if (!found) return;
+                        if (found.judul) document.getElementById('judul_naskah').value = found.judul;
+                        if (found.penulis) document.getElementById('penulis_nama').value = found.penulis;
+                        if (found.halaman) document.getElementById('jumlah_halaman').value = found.halaman;
+                    };
+                }
+            } catch (_) {}
+        }
 
         const initApp = async () => {
             try {
                 document.getElementById('mou_tanggal').value = todayStr();
+                loadMouCatalog();
                 const [logo, cap, tnrR, tnrB, tnrI, tnrBI] = await Promise.all([
                     getBase64Image(LOGO_CA), getBase64Image(CAP_CA),
                     getFontBase64('/fonts/times.ttf'), getFontBase64('/fonts/timesbd.ttf'),
@@ -485,8 +515,18 @@
                 const docDef = buildDocDef(fullData, { isDraft: false, isGeneric: false, qrVerifikasiDataUrl: qrUrl, assets: globalAssets });
 
                 pdfMake.createPdf(docDef).download(`FINAL_MOU_Naskah_${dataMOU.penulis_nama.replace(/[^\w-]+/g, '_')}.pdf`, async () => {
-                    try { await setDoc(arsipRef, { ...fullData, created_at: serverTimestamp() }); } catch (e) { console.error(e); }
-                    Swal.fire('Sukses', 'MOU Penerbitan Naskah telah diterbitkan dan tersimpan di Arsip.', 'success').then(() => {
+                    try {
+                        await setDoc(arsipRef, { ...fullData, created_at: serverTimestamp() });
+                        const matchId = selectedCatalogBookId || (mouCatalogList.find(x => String(x.judul || '').trim().toLowerCase() === dataMOU.judul_naskah.toLowerCase())?.id || '');
+                        if (matchId) {
+                            await setDoc(doc(db, 'publishing_catalog', matchId), {
+                                nomorMou: nomorSurat,
+                                status: { sudahMou: true },
+                                updatedAtMs: Date.now()
+                            }, { merge: true }).catch(() => {});
+                        }
+                    } catch (e) { console.error(e); }
+                    Swal.fire('Sukses', 'MOU Penerbitan Naskah telah diterbitkan, diarsipkan, dan disinkronkan ke katalog.', 'success').then(() => {
                         resetForm(); switchTab('tab-arsip', document.querySelectorAll('.tab-btn')[2]); loadArsip();
                     });
                 });

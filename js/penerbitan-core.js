@@ -250,11 +250,85 @@ export function toMillis(val) {
     return Number.isFinite(p) ? p : 0;
 }
 
-export function generateCatalogCode() {
-    const now = new Date();
-    const ym = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}`;
-    const rnd = Math.floor(1000 + Math.random() * 8999);
-    return `PB-${ym}-${rnd}`;
+export const INDO_MONTHS = [
+    'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+    'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+
+export const BOOK_GENRES = [
+    'Novel',
+    'Novel Remaja (Teenlit)',
+    'Novel Romansa',
+    'Novel Fantasi',
+    'Novel Misteri / Thriller',
+    'Novel Horor',
+    'Novel Sejarah',
+    'Novel Religi / Islami',
+    'Kumpulan Cerpen',
+    'Antologi (Nulis Bareng)',
+    'Puisi / Dialog Puisi',
+    'Fiksi Mini',
+    'Novelet',
+    'Non-Fiksi / Motivasi',
+    'Buku Ajar / Modul',
+    'Esai / Opini',
+    'Biografi / Memoar',
+    'Buku Anak / Dongeng',
+    'Komik / Ilustrasi'
+];
+
+export function generateNextCatalogCode(existingBooks = [], dateInput = new Date()) {
+    const d = dateInput instanceof Date && !Number.isNaN(dateInput.getTime()) ? dateInput : new Date();
+    const ym = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const list = Array.isArray(existingBooks) ? existingBooks : [];
+    let maxCaSeq = 0;
+    for (const item of list) {
+        const code = String(item?.kodeKatalog || '').trim();
+        const m = code.match(/^CA-\d{6}-(\d+)$/i);
+        if (m) {
+            const n = parseInt(m[1], 10);
+            if (Number.isFinite(n) && n > maxCaSeq && n < 99999) maxCaSeq = n;
+        }
+    }
+    const nextSeq = (maxCaSeq > 0 ? Math.max(maxCaSeq, list.length) : list.length) + 1;
+    return `CA-${ym}-${String(nextSeq).padStart(4, '0')}`;
+}
+
+export function generateCatalogCode(existingBooks = []) {
+    return generateNextCatalogCode(existingBooks, new Date());
+}
+
+export function generateLocalFourHashtags(judul = '', jenis = 'Novel', blurb = '') {
+    const cleanTag = (s) => '#' + String(s || '').replace(/[^a-zA-Z0-9]/g, '');
+    const genreTokens = String(jenis || 'Novel').split(/[/()]+/).map(x => x.trim()).filter(Boolean);
+    const firstGenre = genreTokens[0] || 'Novel';
+    const genreTag = cleanTag(firstGenre.replace(/\s+/g, ''));
+
+    const stop = new Set(['yang', 'dan', 'untuk', 'dari', 'dengan', 'dalam', 'pada', 'adalah', 'sebagai', 'akan', 'bisa', 'juga', 'atau', 'tidak', 'telah', 'oleh', 'agar', 'setiap', 'ini', 'itu', 'mereka', 'kita', 'kamu', 'saya', 'sebuah', 'tentang', 'secara', 'hanya', 'tetapi', 'namun', 'karena', 'jika', 'saat', 'lebih', 'sangat', 'bahwa']);
+    const words = `${judul} ${blurb}`
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter(w => w.length >= 5 && !stop.has(w));
+    const uniqueWords = [...new Set(words)];
+    const picked = [];
+    const seen = new Set();
+    const pushTag = (t) => {
+        const tag = cleanTag(t);
+        const key = tag.toLowerCase();
+        if (tag.length > 2 && !seen.has(key)) {
+            seen.add(key);
+            picked.push(tag);
+        }
+    };
+
+    pushTag(genreTag);
+    if (uniqueWords[0]) pushTag(uniqueWords[0].charAt(0).toUpperCase() + uniqueWords[0].slice(1));
+    pushTag('PenerbitCendekia');
+    pushTag('LiterasiIndonesia');
+    if (picked.length < 4) pushTag('TerbitanBaru');
+    if (picked.length < 4) pushTag('RekomendasiBuku');
+    return picked.slice(0, 4).join(' ');
 }
 
 export function generateCertificateNumber(category = 'penulis', seq = null) {
@@ -444,6 +518,14 @@ export function buildLaunchCaption(book = {}) {
     const contentType = String(book.jenisIsi || 'hitam putih').trim();
     const priceNum = Math.round(Number(book.harga || book.price) || 0);
     const priceStr = priceNum > 0 ? 'Rp' + priceNum.toLocaleString('id-ID') : 'Hubungi Redaksi';
+    const poOn = Boolean(book.preorder?.enabled);
+    const poPriceNum = Math.round(Number(book.preorder?.price) || 0);
+    const poStart = String(book.preorder?.start || '').trim();
+    const poEnd = String(book.preorder?.end || '').trim();
+    const poPeriod = [poStart, poEnd].filter(Boolean).join(' – ');
+    const priceBlock = poOn && poPriceNum > 0
+        ? `• Harga Spesial PO : Rp${poPriceNum.toLocaleString('id-ID')} (Normal ${priceStr})${poPeriod ? `\n• Periode PO : ${poPeriod}` : ''}`
+        : `• Harga Resmi : ${priceStr}${poOn && poPeriod ? `\n• Periode PO : ${poPeriod}` : ''}`;
     const wa = String(book.waPemesanan || DEFAULT_ORDER_WA).trim();
     const blurb = String(book.blurb || book.sinopsis || '').trim();
 
@@ -468,12 +550,22 @@ export function buildLaunchCaption(book = {}) {
         marketLine = 'Tersedia di Tokopedia • Shopee segera hadir';
     }
 
-    const genreSlug = genre.toLowerCase().replace(/[^a-z0-9]/g, '') || 'literasi';
-    const extraTags = String(book.hashtags || '').trim();
-    const baseTags = `#PenerbitCendekiaAksara #CendekiaAksara #TerbitanBaru #${genreSlug} #LiterasiIndonesia`;
-    const tags = extraTags ? `${baseTags} ${extraTags}` : baseTags;
+    const orderFormLine = book.orderFormUrl ? `\n• Formulir Pemesanan : ${book.orderFormUrl}` : '';
 
-    return `✨ TERBITAN BARU — PENERBIT CENDEKIA AKSARA ✨
+    const rawTags = String(book.hashtags || '').match(/#[\p{L}\p{N}_]+/gu) || [];
+    const uniqueTags = [];
+    const seenTags = new Set();
+    for (const t of rawTags) {
+        const k = t.toLowerCase();
+        if (!seenTags.has(k)) { seenTags.add(k); uniqueTags.push(t); }
+        if (uniqueTags.length === 4) break;
+    }
+    const tags = uniqueTags.length ? uniqueTags.join(' ') : generateLocalFourHashtags(title, genre, blurb);
+    const heading = poOn
+        ? '✨ PRE-ORDER BUKU BARU — PENERBIT CENDEKIA AKSARA ✨'
+        : '✨ TERBITAN BARU — PENERBIT CENDEKIA AKSARA ✨';
+
+    return `${heading}
 
 📖 ${title}
 ✍️ Karya: ${authorLine}
@@ -482,12 +574,12 @@ export function buildLaunchCaption(book = {}) {
 • Kategori : ${genre}
 • Terbit   : ${terbit}
 • Spesifikasi : ${pages} hlm | ${size} | ${coverType} (${contentType})${codeLine}
-• Harga Resmi : ${priceStr}${bonusLine}
+${priceBlock}${bonusLine}
 
 📝 Sekilas Tentang Buku:
 "${blurb || 'Sebuah karya pilihan yang diterbitkan secara eksklusif oleh Penerbit Cendekia Aksara.'}"
 
-🛒 Pemesanan & Informasi Resmi:
+🛒 Pemesanan & Informasi Resmi:${orderFormLine}
 • WhatsApp Redaksi : ${wa}
 • Katalog & Verifikasi : https://www.edu-cendekia.my.id
 • Kanal Marketplace : ${marketLine}
@@ -890,69 +982,154 @@ export function drawPosterSlide1(canvas, cfg = {}, assets = {}) {
         ctx.restore();
     }
 
-    // 9. Blok Teks Kiri Langsung di Atas Latar (bersih tanpa kotak/border)
-    const textX = 74;
-    const textMaxW = bmOn ? 385 : 430;
+    // 9. Blok Teks Kiri: Panel Glassmorphism ("glaze / gelas") untuk Tagline & Penulis
+    const textX = 68;
+    const textMaxW = bmOn ? 390 : 434;
+    const dark = isDarkPalette(p);
+    const poOn = Boolean(cfg.preorder?.enabled);
+    const poPrice = Math.max(0, Math.round(Number(cfg.preorder?.price) || 0));
+    const poRange = formatPreorderDateRange(cfg.preorder?.start, cfg.preorder?.end);
+
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
 
-    // Tagline kecil
-    ctx.fillStyle = p.muted;
-    ctx.font = '500 30px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(String(cfg.tagline || 'karya terbaru').toLowerCase(), textX, 346, textMaxW);
-
-    // Nama Penulis (otomatis >2 jadi dkk.)
-    let authorFont = 48;
-    ctx.font = `700 ${authorFont}px "Barlow Condensed", "Plus Jakarta Sans", sans-serif`;
-    let authorLines = wrapTextLines(ctx, authorDisplay, textMaxW);
+    // Hitung ukuran nama penulis terlebih dahulu agar tinggi panel glass pas
+    const authorPadX = 24;
+    const authorInnerW = textMaxW - authorPadX * 2;
+    let authorFont = 36;
+    ctx.font = `800 ${authorFont}px "Plus Jakarta Sans", sans-serif`;
+    let authorLines = wrapTextLines(ctx, authorDisplay, authorInnerW);
     if (authorLines.length > 1) {
-        authorFont = 38;
-        ctx.font = `700 ${authorFont}px "Barlow Condensed", "Plus Jakarta Sans", sans-serif`;
-        authorLines = wrapTextLines(ctx, authorDisplay, textMaxW).slice(0, 2);
+        authorFont = 30;
+        ctx.font = `800 ${authorFont}px "Plus Jakarta Sans", sans-serif`;
+        authorLines = wrapTextLines(ctx, authorDisplay, authorInnerW).slice(0, 2);
     }
+    const glassY = 266;
+    const glassH = 74 + authorLines.length * (authorFont + 6);
+
+    // Glassmorphism frosted panel (glaze effect)
+    ctx.save();
+    ctx.shadowColor = dark ? 'rgba(0,0,0,0.28)' : 'rgba(15, 23, 42, 0.10)';
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetY = 10;
+    roundedRectPath(ctx, textX, glassY, textMaxW, glassH, 22);
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.52)';
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+
+    // Lapisan kilap gelas lembut diagonal
+    const sheen = ctx.createLinearGradient(textX, glassY, textX + textMaxW, glassY + glassH);
+    sheen.addColorStop(0, dark ? 'rgba(255,255,255,0.20)' : 'rgba(255,255,255,0.62)');
+    sheen.addColorStop(0.55, dark ? 'rgba(255,255,255,0.04)' : 'rgba(255,255,255,0.18)');
+    sheen.addColorStop(1, dark ? 'rgba(255,255,255,0.01)' : 'rgba(255,255,255,0.04)');
+    roundedRectPath(ctx, textX, glassY, textMaxW, glassH, 22);
+    ctx.fillStyle = sheen;
+    ctx.fill();
+
+    // Rim cahaya tepi kaca
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = dark ? 'rgba(255,255,255,0.30)' : 'rgba(255,255,255,0.88)';
+    ctx.stroke();
+
+    // Tagline di dalam panel glass
+    ctx.fillStyle = p.ribbonBg;
+    ctx.font = '800 15px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(String(cfg.tagline || 'karya terbaru').toUpperCase(), textX + authorPadX, glassY + 34, authorInnerW);
+
+    // Nama Penulis di dalam panel glass
     ctx.fillStyle = p.ink;
+    ctx.font = `800 ${authorFont}px "Plus Jakarta Sans", sans-serif`;
     authorLines.forEach((ln, idx) => {
-        ctx.fillText(idx === 1 ? truncateLineToWidth(ctx, ln, textMaxW) : ln, textX, 396 + idx * (authorFont + 4));
+        ctx.fillText(idx === 1 ? truncateLineToWidth(ctx, ln, authorInnerW) : ln, textX + authorPadX, glassY + 74 + idx * (authorFont + 6));
     });
+    ctx.restore();
 
-    // Spesifikasi 3 baris ringkas tanpa kotak
-    const specY = 568;
-    const jenisStr = String(cfg.jenis || 'novel').toLowerCase();
-    ctx.font = '500 28px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
-    ctx.fillStyle = p.muted;
-    const jenisPrefix = 'jenis ';
-    ctx.fillText(jenisPrefix, textX, specY);
-    const jpw = ctx.measureText(jenisPrefix).width;
-    ctx.font = '700 29px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
-    ctx.fillStyle = p.ink;
-    ctx.fillText(truncateLineToWidth(ctx, jenisStr, Math.max(80, textMaxW - jpw)), textX + jpw, specY);
+    let curY = glassY + glassH + 26;
 
-    ctx.font = '500 28px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
-    ctx.fillStyle = p.muted;
-    ctx.fillText(`${cfg.halaman || '148'} halaman | ${cfg.ukuran || '14x20 cm'}`, textX, specY + 38, textMaxW);
-    ctx.fillText(`${String(cfg.jenisCover || 'softcover').toLowerCase()} | ${String(cfg.jenisIsi || 'hitam putih').toLowerCase()}`, textX, specY + 76, textMaxW);
-
-    // Harga Besar Langsung di Latar (tanpa kotak & tanpa label "HARGA RESMI")
-    const priceInfo = formatPosterPrice(cfg.harga || 0);
-    const priceY = 758;
-    let mainSize = 94;
-    let tailSize = 52;
-    const measureTotalPrice = (ms, ts) => {
-        ctx.font = `700 ${ms}px "Barlow Condensed", "Plus Jakarta Sans", sans-serif`;
-        const mw = ctx.measureText(priceInfo.main).width;
-        ctx.font = `700 ${ts}px "Barlow Condensed", "Plus Jakarta Sans", sans-serif`;
-        return mw + ctx.measureText(priceInfo.tail).width;
-    };
-    while (measureTotalPrice(mainSize, tailSize) > textMaxW && mainSize > 50) {
-        mainSize -= 4;
-        tailSize = Math.round(mainSize * 0.55);
+    // Badge PRE-ORDER (muncul hanya jika add-on Pre-Order aktif)
+    if (poOn) {
+        ctx.save();
+        const poText = poRange ? `PRE-ORDER  •  ${poRange}` : 'PRE-ORDER';
+        ctx.font = '800 16px "Plus Jakarta Sans", sans-serif';
+        const poW = Math.min(textMaxW, ctx.measureText(poText).width + 32);
+        ctx.fillStyle = p.ribbonBg;
+        roundedRectPath(ctx, textX, curY, poW, 38, 19);
+        ctx.fill();
+        ctx.fillStyle = p.ribbonText || '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(truncateLineToWidth(ctx, poText, poW - 18), textX + poW / 2, curY + 19);
+        ctx.restore();
+        curY += 62;
+    } else {
+        curY += 16;
     }
+
+    // Genre pill jelas (terpisah dari halaman & cover — tanpa ukuran cm)
+    ctx.save();
+    const genreLabel = String(cfg.jenis || 'Novel').trim();
+    ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+    const gPillW = Math.min(textMaxW, ctx.measureText(genreLabel).width + 30);
+    ctx.fillStyle = dark ? 'rgba(255,255,255,0.14)' : p.accent1;
+    roundedRectPath(ctx, textX, curY, gPillW, 42, 12);
+    ctx.fill();
     ctx.fillStyle = p.ink;
-    ctx.font = `700 ${mainSize}px "Barlow Condensed", "Plus Jakarta Sans", sans-serif`;
-    const mw = ctx.measureText(priceInfo.main).width;
-    ctx.fillText(priceInfo.main, textX, priceY);
-    ctx.font = `700 ${tailSize}px "Barlow Condensed", "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(priceInfo.tail, textX + mw + 2, priceY);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(truncateLineToWidth(ctx, genreLabel, gPillW - 24), textX + 15, curY + 21);
+    ctx.restore();
+    curY += 68;
+
+    // Metadata ringkas: halaman & jenis cover saja (tanpa ukuran)
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = p.muted;
+    ctx.font = '600 24px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(`${cfg.halaman || '148'} halaman  •  ${cfg.jenisCover || 'Softcover'}`, textX, curY, textMaxW);
+    curY += 62;
+
+    // Harga Proporsional ("Plus Jakarta Sans" 800) + Coretan Diskon Pre-Order
+    const normalNum = Math.max(0, Math.round(Number(cfg.harga) || 0));
+    const normalStr = 'Rp' + normalNum.toLocaleString('id-ID');
+    let priceBottomY = curY;
+
+    if (poOn && poPrice > 0) {
+        // Harga normal tercoret
+        ctx.save();
+        ctx.font = '600 30px "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = p.muted;
+        ctx.fillText(normalStr, textX, curY);
+        const nw = ctx.measureText(normalStr).width;
+        ctx.strokeStyle = '#dc2626';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(textX - 2, curY - 9);
+        ctx.lineTo(textX + nw + 4, curY - 12);
+        ctx.stroke();
+        ctx.restore();
+
+        // Harga Pre-Order besar & tegas
+        const poStr = 'Rp' + poPrice.toLocaleString('id-ID');
+        let poFont = 64;
+        ctx.font = `800 ${poFont}px "Plus Jakarta Sans", sans-serif`;
+        while (ctx.measureText(poStr).width > textMaxW && poFont > 40) {
+            poFont -= 4;
+            ctx.font = `800 ${poFont}px "Plus Jakarta Sans", sans-serif`;
+        }
+        ctx.fillStyle = p.ink;
+        ctx.fillText(poStr, textX, curY + poFont + 2);
+        priceBottomY = curY + poFont + 38;
+    } else {
+        let pFont = 64;
+        ctx.font = `800 ${pFont}px "Plus Jakarta Sans", sans-serif`;
+        while (ctx.measureText(normalStr).width > textMaxW && pFont > 40) {
+            pFont -= 4;
+            ctx.font = `800 ${pFont}px "Plus Jakarta Sans", sans-serif`;
+        }
+        ctx.fillStyle = p.ink;
+        ctx.fillText(normalStr, textX, curY + 26);
+        priceBottomY = curY + 62;
+    }
 
     // Bonus line hanya muncul jika add-on aktif atau bonusText diisi
     let bonusLine = String(cfg.bonusText || '').trim();
@@ -961,12 +1138,12 @@ export function drawPosterSlide1(canvas, cfg = {}, assets = {}) {
         if (bmOn) list.push(String(cfg.addons.bookmark.label || 'bookmark').toLowerCase());
         if (gcOn) list.push(String(cfg.addons.ganci.label || 'ganci').toLowerCase());
         if (exOn) list.push(String(cfg.addons.extra.label || 'bonus').toLowerCase());
-        if (list.length) bonusLine = '+free ' + list.join(' & ');
+        if (list.length) bonusLine = '+ Free ' + list.join(' & ');
     }
     if (bonusLine) {
-        ctx.fillStyle = p.ink;
-        ctx.font = '600 26px "Barlow Condensed", "Plus Jakarta Sans", sans-serif';
-        ctx.fillText(truncateLineToWidth(ctx, bonusLine, textMaxW), textX, priceY + 38);
+        ctx.fillStyle = p.ribbonBg;
+        ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText(truncateLineToWidth(ctx, bonusLine, textMaxW), textX, priceBottomY);
     }
 
     // 10. Footer minimalis: website saja (pojok kanan bawah, bersih dari cover kiri bawah)
@@ -1068,6 +1245,49 @@ export function drawPosterSlide2(canvas, cfg = {}, assets = {}) {
     ctx.fillStyle = p.muted;
     ctx.font = 'italic 500 20px "Lora", Georgia, serif';
     ctx.fillText(truncateLineToWidth(ctx, `— ${cfg.judul || 'Judul Buku'} (${authorDisplay})`, maxW), textX, attrY);
+
+    // 5b. Blok QR Formulir Pemesanan Otomatis di bawah Cover #3 (muncul jika sudah dipublikasikan)
+    if (assets.orderQrImg) {
+        const dark2 = isDarkPalette(p);
+        const qx = 646, qy = 946, qw = 362, qh = 148;
+        ctx.save();
+        ctx.shadowColor = dark2 ? 'rgba(0,0,0,0.28)' : 'rgba(15, 23, 42, 0.10)';
+        ctx.shadowBlur = 22;
+        ctx.shadowOffsetY = 8;
+        roundedRectPath(ctx, qx, qy, qw, qh, 18);
+        ctx.fillStyle = dark2 ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.72)';
+        ctx.fill();
+        ctx.shadowColor = 'transparent';
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = dark2 ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.92)';
+        ctx.stroke();
+
+        // Area putih QR Code agar selalu mudah dipindai
+        ctx.fillStyle = '#ffffff';
+        roundedRectPath(ctx, qx + 14, qy + 14, 120, 120, 10);
+        ctx.fill();
+        ctx.drawImage(assets.orderQrImg, qx + 18, qy + 18, 112, 112);
+
+        const tx = qx + 150;
+        const tMax = qw - 166;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = p.ribbonBg;
+        ctx.font = '800 16px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText(cfg.preorder?.enabled ? 'PRE-ORDER SEKARANG' : 'PESAN SEKARANG', tx, qy + 48, tMax);
+
+        ctx.fillStyle = p.muted;
+        ctx.font = '500 13.5px "Plus Jakarta Sans", sans-serif';
+        wrapTextLines(ctx, 'Pindai QR untuk mengisi formulir pemesanan resmi', tMax).slice(0, 2).forEach((ln, i) => {
+            ctx.fillText(ln, tx, qy + 72 + i * 18);
+        });
+
+        const shortSlug = String(cfg.orderFormSlug || '').trim();
+        ctx.fillStyle = p.ink;
+        ctx.font = '700 12.5px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText(truncateLineToWidth(ctx, shortSlug ? `edu-cendekia.my.id/f/${shortSlug}` : 'www.edu-cendekia.my.id', tMax), tx, qy + 122);
+        ctx.restore();
+    }
 
     // 6. Footer minimalis: website saja (pojok kiri bawah)
     drawMinimalPosterFooter(ctx, p, 'left');
@@ -2029,6 +2249,54 @@ export async function updateCertificateReceiptStatus(certId, bookId, certCategor
 export async function deleteCertificateArchive(certId) {
     if (!certId) return;
     await deleteDoc(doc(db, COLLECTIONS.certificates, certId));
+}
+
+function formatPreorderDateRange(startStr, endStr) {
+    const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+    const fmt = (s) => {
+        if (!s) return '';
+        const d = new Date(s + 'T00:00:00');
+        if (Number.isNaN(d.getTime())) return s;
+        return `${d.getDate()} ${shortMonths[d.getMonth()]} ${d.getFullYear()}`;
+    };
+    const a = fmt(startStr);
+    const b = fmt(endStr);
+    if (a && b) return `${a} – ${b}`;
+    return a || b || '';
+}
+
+export async function loadLegalArchivesForSync() {
+    const [mouSnap, lisSnap] = await Promise.all([
+        getDocs(collection(db, 'arsip_mou_naskah')).catch(() => null),
+        getDocs(collection(db, 'arsip_lisensi')).catch(() => null)
+    ]);
+    const mouList = mouSnap
+        ? mouSnap.docs.map(d => {
+            const x = d.data() || {};
+            return {
+                id: d.id,
+                nomor: x.nomor_surat || '',
+                judul: x.judul_naskah || '',
+                penulis: x.penulis_nama || '',
+                tanggal: x.tanggal || '',
+                ts: toMillis(x.created_at)
+            };
+        }).sort((a, b) => b.ts - a.ts)
+        : [];
+    const lisensiList = lisSnap
+        ? lisSnap.docs.map(d => {
+            const x = d.data() || {};
+            return {
+                id: d.id,
+                nomor: x.nomor || '',
+                judul: x.judul_karya || '',
+                penulis: x.penulis || '',
+                tanggal: '',
+                ts: toMillis(x.tanggalGenerate)
+            };
+        }).sort((a, b) => b.ts - a.ts)
+        : [];
+    return { mouList, lisensiList };
 }
 
 export function triggerDataUrlDownload(dataUrl, filename) {

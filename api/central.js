@@ -4571,6 +4571,77 @@ ${rawBlurb}
                 });
             }
 
+            // ---------------------------------------------------------
+            // [PENERBITAN] AI HASHTAG GENERATOR (TEPAT 4 HASHTAG RELEVAN)
+            // ---------------------------------------------------------
+            case 'penerbitan-generate-hashtags': {
+                await verifyAdminCaller(req);
+                const blurb = String(payload.blurb || '').trim().slice(0, 3000);
+                const judul = String(payload.judul || '').trim().slice(0, 180);
+                const jenis = String(payload.jenis || 'Buku').trim().slice(0, 80);
+                if (blurb.length < 10 && judul.length < 2) {
+                    return res.status(400).json({ error: 'Isi judul atau blurb minimal 10 karakter terlebih dahulu agar AI dapat menyusun 4 hashtag.' });
+                }
+
+                const genreSlug = jenis.toLowerCase().replace(/[^a-z0-9]/g, '') || 'Literasi';
+                const sysPrompt = `Kamu adalah spesialis media sosial Penerbit Cendekia Aksara.
+Tugas: Buat TEPAT 4 hashtag bahasa Indonesia yang paling relevan dengan judul, genre, dan isi blurb buku berikut.
+Aturan wajib:
+- Keluaran HANYA 4 hashtag dipisahkan satu spasi (contoh: #NovelRemaja #KisahPersahabatan #PenerbitCendekia #LiterasiIndonesia).
+- Hanya huruf/angka setelah tanda # (tanpa tanda baca lain, tanpa penomoran, tanpa penjelasan).
+- Harus mencerminkan genre/tema buku dan relevan bagi pembaca Indonesia.`;
+
+                const usrPrompt = `Judul: ${judul || '-'}
+Genre/Jenis: ${jenis}
+Blurb:
+"""
+${blurb || judul}
+"""`;
+
+                let aiText = '';
+                try {
+                    aiText = await generateWithFallback(sysPrompt, usrPrompt, 0.4, false, true);
+                } catch (_) {
+                    aiText = await generateWithFallback(sysPrompt, usrPrompt, 0.4, false, false);
+                }
+
+                const rawMatches = String(aiText || '').match(/#[\p{L}\p{N}_]+/gu) || [];
+                const seen = new Set();
+                const picked = [];
+                for (const m of rawMatches) {
+                    const clean = '#' + m.slice(1).replace(/[^\p{L}\p{N}]/gu, '');
+                    const key = clean.toLowerCase();
+                    if (clean.length > 2 && !seen.has(key)) {
+                        seen.add(key);
+                        picked.push(clean);
+                    }
+                    if (picked.length === 4) break;
+                }
+
+                const fallbacks = [
+                    `#${genreSlug.charAt(0).toUpperCase()}${genreSlug.slice(1)}`,
+                    '#PenerbitCendekiaAksara',
+                    '#TerbitanBaru',
+                    '#LiterasiIndonesia',
+                    '#RekomendasiBuku'
+                ];
+                for (const fb of fallbacks) {
+                    if (picked.length >= 4) break;
+                    const key = fb.toLowerCase();
+                    if (!seen.has(key)) {
+                        seen.add(key);
+                        picked.push(fb);
+                    }
+                }
+                const final4 = picked.slice(0, 4);
+
+                return res.status(200).json({
+                    ok: true,
+                    hashtags: final4.join(' '),
+                    list: final4
+                });
+            }
+
             default:
                 return res.status(404).json({ error: `Action '${action}' tidak dikenali oleh sistem API Central.` });
         }

@@ -738,8 +738,8 @@
                 <!-- Barcode atau QR Code akan dirender via JS -->
             </div>
             <div class="export-footer">
-                Sistem Penerbitan Mandiri (CASBN)<br>
-                Hak Cipta Dilindungi &bull; Cendekia Aksara Edukasi
+                
+                
             </div>
         </div>
     </div>
@@ -1123,89 +1123,151 @@
             });
         };
 
-        // 8. GENERATE & UNDUH GAMBAR (BARCODE / QR CODE)
+        // 8. GENERATE & UNDUH GAMBAR MINIMALIS HD (PURE CANVAS 2D — TANPA HEADER/FOOTER RAMAI)
+        function loadLocalLogoSafe(src) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => resolve(null);
+                img.src = src;
+            });
+        }
+
+        function drawRoundRectCanvas(ctx, x, y, w, h, r) {
+            ctx.beginPath();
+            ctx.moveTo(x + r, y);
+            ctx.arcTo(x + w, y, x + w, y + h, r);
+            ctx.arcTo(x + w, y + h, x, y + h, r);
+            ctx.arcTo(x, y + h, x, y, r);
+            ctx.arcTo(x, y, x + w, y, r);
+            ctx.closePath();
+        }
+
         window.printCode = async function(encodedData, type) {
             const data = JSON.parse(decodeURIComponent(encodedData));
-            
-            // Set Meta Data ke Template
-            document.getElementById('print-category').innerText = (data.category || 'Umum').split(' - ')[0];
-            document.getElementById('print-target').innerText = (data.targetAudience || 'SU').split(' ')[0];
-
-            const codeArea = document.getElementById('print-code-area');
-            codeArea.innerHTML = '';
+            const cat = (data.category || 'Umum').split(' - ')[0].trim();
+            const target = (data.targetAudience || 'SU').split(' ')[0].trim();
+            const metaLine = [cat, target].filter(Boolean).join('  •  ');
+            const codeText = String(data.casbn || '').trim();
 
             Swal.fire({
-                title: 'Mencetak Label...',
-                html: 'Menyiapkan kode kualitas tinggi...',
+                title: 'Menyiapkan Gambar HD...',
+                html: 'Merender kode bersih tanpa header/footer...',
                 allowOutsideClick: false,
                 didOpen: () => Swal.showLoading()
             });
 
             try {
-                if (type === 'barcode') {
-                    const canvas = document.createElement('canvas');
-                    JsBarcode(canvas, data.casbn, {
-                        format: "CODE128",
-                        width: 2,
-                        height: 60,
-                        displayValue: true,
-                        fontOptions: "bold",
-                        fontSize: 14,
-                        margin: 0,
-                        textMargin: 4
+                let dataUrl = '';
+                if (type === 'qrcode') {
+                    const out = document.createElement('canvas');
+                    out.width = 600;
+                    out.height = 720;
+                    const ctx = out.getContext('2d');
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, out.width, out.height);
+
+                    const holder = document.createElement('div');
+                    holder.style.position = 'fixed';
+                    holder.style.left = '-9999px';
+                    document.body.appendChild(holder);
+                    new QRCode(holder, {
+                        text: data.viewUrl || `https://${window.location.host}/view-sbn.html?casbn=${codeText}`,
+                        width: 460,
+                        height: 460,
+                        colorDark: '#0f172a',
+                        colorLight: '#ffffff',
+                        correctLevel: QRCode.CorrectLevel.H
                     });
-                    codeArea.appendChild(canvas);
-                } else if (type === 'qrcode') {
-                    const qrDiv = document.createElement('div');
-                    new QRCode(qrDiv, {
-                        text: data.viewUrl || `https://${window.location.host}/view-sbn.html?casbn=${data.casbn}`,
-                        width: 110,
+                    await new Promise(r => setTimeout(r, 120));
+                    const qrCanvas = holder.querySelector('canvas');
+                    const qrImgEl = holder.querySelector('img');
+                    if (qrCanvas) {
+                        ctx.drawImage(qrCanvas, 70, 56, 460, 460);
+                    } else if (qrImgEl) {
+                        ctx.drawImage(qrImgEl, 70, 56, 460, 460);
+                    }
+                    holder.remove();
+
+                    // Logo resmi Cendekia Aksara di tengah QR
+                    const logoImg = await loadLocalLogoSafe('/img/icon-512x512.png');
+                    ctx.fillStyle = '#ffffff';
+                    drawRoundRectCanvas(ctx, 248, 234, 104, 104, 18);
+                    ctx.fill();
+                    if (logoImg) {
+                        ctx.save();
+                        drawRoundRectCanvas(ctx, 258, 244, 84, 84, 12);
+                        ctx.clip();
+                        ctx.drawImage(logoImg, 258, 244, 84, 84);
+                        ctx.restore();
+                    } else {
+                        ctx.fillStyle = '#003366';
+                        ctx.font = '800 30px "Plus Jakarta Sans", sans-serif';
+                        ctx.textAlign = 'center';
+                        ctx.textBaseline = 'middle';
+                        ctx.fillText('CA', 300, 286);
+                    }
+
+                    // Nomor kode bersih di bawah QR
+                    ctx.fillStyle = '#0f172a';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'alphabetic';
+                    let codeSize = 30;
+                    ctx.font = `700 ${codeSize}px monospace`;
+                    while (ctx.measureText(codeText).width > 520 && codeSize > 18) {
+                        codeSize -= 2;
+                        ctx.font = `700 ${codeSize}px monospace`;
+                    }
+                    ctx.fillText(codeText, 300, 568);
+
+                    // Keterangan kategori kecil di paling bawah
+                    ctx.fillStyle = '#475569';
+                    ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
+                    ctx.fillText(metaLine, 300, 612);
+
+                    dataUrl = out.toDataURL('image/png');
+                } else if (type === 'barcode') {
+                    const bcCanvas = document.createElement('canvas');
+                    JsBarcode(bcCanvas, codeText, {
+                        format: 'CODE128',
+                        width: 3,
                         height: 110,
-                        colorDark: "#000000",
-                        colorLight: "#ffffff",
-                        correctLevel: QRCode.CorrectLevel.M
+                        displayValue: true,
+                        fontOptions: 'bold',
+                        fontSize: 24,
+                        margin: 10,
+                        textMargin: 8,
+                        lineColor: '#0f172a'
                     });
 
-                    const textLabel = document.createElement('div');
-                    textLabel.innerText = data.casbn;
-                    textLabel.style.fontFamily = 'monospace';
-                    textLabel.style.fontWeight = 'bold';
-                    textLabel.style.fontSize = '12px';
-                    textLabel.style.marginTop = '8px';
+                    const out = document.createElement('canvas');
+                    out.width = Math.max(640, bcCanvas.width + 60);
+                    out.height = 310;
+                    const ctx = out.getContext('2d');
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, out.width, out.height);
+                    ctx.drawImage(bcCanvas, (out.width - bcCanvas.width) / 2, 42);
 
-                    const wrapper = document.createElement('div');
-                    wrapper.style.display = 'flex';
-                    wrapper.style.flexDirection = 'column';
-                    wrapper.style.alignItems = 'center';
+                    ctx.fillStyle = '#475569';
+                    ctx.font = '600 17px "Plus Jakarta Sans", sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(metaLine, out.width / 2, 266);
 
-                    await new Promise(r => setTimeout(r, 60));
-                    wrapper.appendChild(qrDiv);
-                    wrapper.appendChild(textLabel);
-                    codeArea.appendChild(wrapper);
+                    dataUrl = out.toDataURL('image/png');
                 }
 
-                await new Promise(r => setTimeout(r, 120));
-
-                const printTarget = document.getElementById('print-canvas');
-                const renderedCanvas = await html2canvas(printTarget, {
-                    scale: 3,
-                    useCORS: true,
-                    backgroundColor: "#ffffff"
-                });
-
                 const link = document.createElement('a');
-                link.download = `CASBN_${type.toUpperCase()}_${data.casbn}.png`;
-                link.href = renderedCanvas.toDataURL('image/png');
+                link.download = `CASBN_${type.toUpperCase()}_${codeText}.png`;
+                link.href = dataUrl;
                 link.click();
 
                 Swal.fire({
                     icon: 'success',
                     title: 'Berhasil Diunduh!',
-                    text: `Label ${type.toUpperCase()} telah siap digunakan pada cover buku.`,
-                    timer: 2200,
+                    text: `Label ${type.toUpperCase()} bersih siap ditempel di cover buku.`,
+                    timer: 2000,
                     showConfirmButton: false
                 });
-
             } catch (error) {
                 console.error(error);
                 Swal.fire('Gagal', 'Terjadi kesalahan saat mencetak label kode.', 'error');

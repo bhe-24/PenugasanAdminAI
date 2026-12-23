@@ -17,10 +17,10 @@
     <style>
         :root { --primary: #003366; --gold: #d4af37; --bg-color: #f1f5f9; --text-dark: #1e293b; --text-gray: #64748b; }
         * { box-sizing: border-box; outline: none; -webkit-tap-highlight-color: transparent; }
-        body { font-family: 'Poppins', sans-serif; background-color: var(--bg-color); color: var(--text-dark); margin: 0; padding: 0; padding-top: 60px; min-height: 100vh; }
+        body { font-family: 'Poppins', sans-serif; background-color: var(--bg-color); color: var(--text-dark); margin: 0; padding: 0; min-height: 100vh; }
         .app-wrapper { width: 100%; max-width: 900px; margin: 0 auto; background-color: white; border-left: 1px solid #cbd5e1; border-right: 1px solid #cbd5e1; min-height: 100vh; box-shadow: 0 0 30px rgba(0,0,0,0.1); }
 
-        .top-navbar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 900px; z-index: 1000; background: #001f3f; display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); border-bottom: 2px solid var(--gold); }
+        .top-navbar { position: sticky; top: 0; left: 0; width: 100%; max-width: 900px; margin: 0 auto; z-index: 1000; background: #001f3f; display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; box-shadow: 0 4px 15px rgba(0,0,0,0.18); border-bottom: 2px solid var(--gold); }
         .btn-icon { background: none; border: none; color: white; font-size: 1.2rem; cursor: pointer; }
         .nav-title { font-family: 'Aleo', serif; font-size: 1.1rem; color: white; margin: 0; }
 
@@ -57,7 +57,7 @@
         @keyframes spin { to { transform: rotate(360deg); } }
         #hidden-canvas { position: absolute; visibility: hidden; z-index: -9999; }
     </style>
-    <link rel="stylesheet" href="/admin/admin-central.css">
+    <link rel="icon" type="image/png" sizes="512x512" href="/img/icon-512x512.png">
 </head>
 <body>
 
@@ -69,7 +69,7 @@
     </div>
 
     <header class="top-navbar">
-        <button class="btn-icon" onclick="window.history.back()"><i class="fa-solid fa-arrow-left"></i></button>
+        <a class="btn-icon" href="/admin/lisensi.html" style="text-decoration:none;"><i class="fa-solid fa-arrow-left"></i></a>
         <h1 class="nav-title">Drafting Kontrak Lisensi</h1>
         <div style="width: 20px;"></div>
     </header>
@@ -80,6 +80,13 @@
             <p>Sistem ini akan meracik Perjanjian Lisensi Eksklusif secara utuh dengan kekuatan hukum penuh, mencakup Hak Cipta, Royalti, Ahli Waris, dan Keadaan Kahar.</p>
         </div>
 
+        <div style="background:#f0f6fc; border:1.5px solid #bfdbfe; border-radius:12px; padding:14px 16px; margin:16px 20px 0;">
+            <label for="lisCatalogSelect" style="display:block; font-size:0.8rem; font-weight:700; color:#003366; margin-bottom:6px;"><i class="fa-solid fa-database"></i> Tarik Data dari Katalog Penerbitan (opsional)</label>
+            <select id="lisCatalogSelect" class="form-control">
+                <option value="">— Input Manual —</option>
+            </select>
+            <div class="helper-text" style="color:#475569;">Nomor surat lisensi yang terbit otomatis disinkronkan kembali ke katalog buku terpilih.</div>
+        </div>
         <div class="group-box">
             <h3 class="group-title"><i class="fa-solid fa-layer-group"></i> Kelompok Lisensi</h3>
             <div class="form-group" style="margin-bottom: 0;">
@@ -179,7 +186,7 @@
 
     <script type="module">
         import { db, checkAuth } from "/js/firebase-config.js";
-        import { collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { collection, doc, setDoc, addDoc, getDocs, query, orderBy, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         const urlParams = new URLSearchParams(window.location.search);
         if(urlParams.has('nama')) document.getElementById('p_nama').value = urlParams.get('nama');
@@ -208,7 +215,7 @@
             }
         }
 
-        const LOGO_CA = "https://i.imgur.com/5Srjyo4.png"; 
+        const LOGO_CA = "/img/icon-512x512.png"; 
         const CAP_CA = "https://i.imgur.com/YvrNYRw.png"; 
         const fontCache = {};
         const globalAssets = {}; 
@@ -244,7 +251,85 @@
             });
         }
 
+        let lisCatalogList = [];
+        let selectedLisBookId = '';
+
+        async function loadLisCatalog() {
+            try {
+                const snap = await getDocs(collection(db, 'publishing_catalog'));
+                lisCatalogList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                const sel = document.getElementById('lisCatalogSelect');
+                if (sel) {
+                    sel.innerHTML = `<option value="">— Input Manual —</option>` +
+                        lisCatalogList.map(b => `<option value="${b.id}">${(b.judul || 'Tanpa Judul')} — ${(b.penulis || '-')}</option>`).join('');
+                    sel.onchange = (e) => {
+                        selectedLisBookId = e.target.value || '';
+                        const found = lisCatalogList.find(x => x.id === selectedLisBookId);
+                        if (!found) return;
+                        if (found.penulis) document.getElementById('p_nama').value = found.penulis;
+                        if (found.judul) document.getElementById('n_judul').value = found.judul;
+                        const j = String(found.jenis || '').toLowerCase();
+                        document.getElementById('n_jenis').value = (j.includes('non') || j.includes('esai') || j.includes('ajar') || j.includes('biografi')) ? 'Nonfiksi' : 'Fiksi';
+                    };
+                }
+            } catch (_) {}
+        }
+
+        function buildLisensiCover(opts = {}) {
+            const yr = opts.tahun || String(new Date().getFullYear());
+            return [
+                {
+                    margin: [-50, -70, -50, 0],
+                    canvas: [
+                        { type: 'rect', x: 0, y: 0, w: 595.28, h: 122, color: '#001f3f' },
+                        { type: 'rect', x: 0, y: 122, w: 595.28, h: 8, color: '#d4af37' },
+                        { type: 'rect', x: 0, y: 134, w: 595.28, h: 2, color: '#003366' }
+                    ]
+                },
+                { text: 'PT CENDEKIA AKSARA EDUKASI', fontSize: 13, bold: true, color: '#ffffff', alignment: 'center', margin: [0, -84, 0, 2] },
+                { text: 'DEWAN REDAKSI & PENERBITAN CENDEKIA AKSARA', fontSize: 9, bold: true, color: '#f3da7b', alignment: 'center', margin: [0, 0, 0, 68] },
+                globalAssets.logo ? { image: globalAssets.logo, width: 78, alignment: 'center', margin: [0, 10, 0, 18] } : { text: '', margin: [0, 20, 0, 20] },
+                { text: opts.isDraft ? 'DRAF PERJANJIAN LISENSI EKSKLUSIF' : 'PERJANJIAN LISENSI EKSKLUSIF NASKAH', fontSize: 18, bold: true, color: '#001f3f', alignment: 'center', margin: [0, 0, 0, 4] },
+                { text: `KATEGORI ${String(opts.jenis || 'FIKSI').toUpperCase()}`, fontSize: 11, italics: true, color: '#7c5f28', alignment: 'center', margin: [0, 0, 0, 14] },
+                { canvas: [{ type: 'line', x1: 125, y1: 0, x2: 370, y2: 0, lineWidth: 2, lineColor: '#d4af37' }], margin: [0, 0, 0, 24] },
+                {
+                    margin: [20, 0, 20, 30],
+                    table: {
+                        widths: [130, 10, '*'],
+                        body: [
+                            [{ text: 'Judul Karya', bold: true, color: '#001f3f', fillColor: '#f4f7fb', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#f4f7fb', margin: [0, 9, 0, 9] }, { text: opts.judul || '[ JUDUL NASKAH ]', bold: true, color: '#0f172a', fillColor: '#f4f7fb', margin: [4, 9, 10, 9] }],
+                            [{ text: 'Kelompok Lisensi', bold: true, color: '#001f3f', fillColor: '#ffffff', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#ffffff', margin: [0, 9, 0, 9] }, { text: opts.kelompok || '-', bold: true, color: '#0f172a', fillColor: '#ffffff', margin: [4, 9, 10, 9] }],
+                            [{ text: 'Pihak Pertama', bold: true, color: '#001f3f', fillColor: '#f4f7fb', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#f4f7fb', margin: [0, 9, 0, 9] }, { text: `${opts.penulis || '[ NAMA PENULIS ]'} (Penulis)`, bold: true, color: '#0f172a', fillColor: '#f4f7fb', margin: [4, 9, 10, 9] }],
+                            [{ text: 'Pihak Kedua', bold: true, color: '#001f3f', fillColor: '#ffffff', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#ffffff', margin: [0, 9, 0, 9] }, { text: 'PT Cendekia Aksara Edukasi (Penerbit)', color: '#0f172a', fillColor: '#ffffff', margin: [4, 9, 10, 9] }],
+                            [{ text: 'Nomor Dokumen', bold: true, color: '#001f3f', fillColor: '#f4f7fb', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#f4f7fb', margin: [0, 9, 0, 9] }, { text: opts.nomor || '-', color: '#0f172a', fillColor: '#f4f7fb', margin: [4, 9, 10, 9] }]
+                        ]
+                    },
+                    layout: {
+                        hLineWidth: () => 0.75,
+                        vLineWidth: (i) => (i === 0 ? 4 : (i === 3 ? 0.75 : 0)),
+                        hLineColor: () => '#cbd5e1',
+                        vLineColor: (i) => (i === 0 ? '#d4af37' : '#cbd5e1')
+                    }
+                },
+                { text: 'DOKUMEN HUKUM LISENSI EKSKLUSIF HAK CIPTA & ROYALTI\nPT CENDEKIA AKSARA EDUKASI', fontSize: 8.5, color: '#64748b', alignment: 'center', lineHeight: 1.4, margin: [0, 56, 0, 26] },
+                { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 495, y2: 0, lineWidth: 2, lineColor: '#001f3f' }, { type: 'line', x1: 0, y1: 4, x2: 495, y2: 4, lineWidth: 1, lineColor: '#d4af37' }], margin: [0, 0, 0, 12] },
+                { text: `TAHUN ${yr}  •  DOKUMEN RESMI BERBADAN HUKUM`, fontSize: 9.5, bold: true, color: '#001f3f', alignment: 'center', pageBreak: 'after' }
+            ];
+        }
+
+        function buildLisensiFooter(labelNo, currentPage, pageCount) {
+            if (currentPage <= 1) return null;
+            return {
+                margin: [50, 16, 50, 0],
+                stack: [
+                    { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 495.28, y2: 0, lineWidth: 1.5, lineColor: '#001f3f' }, { type: 'line', x1: 0, y1: 3, x2: 495.28, y2: 3, lineWidth: 0.75, lineColor: '#d4af37' }] },
+                    { columns: [{ text: labelNo, alignment: 'left', color: '#475569', fontSize: 8.5, margin: [0, 6, 0, 0] }, { text: `Halaman ${currentPage - 1} dari ${pageCount - 1}`, alignment: 'right', color: '#001f3f', fontSize: 8.5, bold: true, margin: [0, 6, 0, 0] }] }
+                ]
+            };
+        }
+
         (async () => {
+            loadLisCatalog();
             const [logo, cap, tnrR, tnrB, tnrI, tnrBI] = await Promise.all([
                 getBase64Image(LOGO_CA), getBase64Image(CAP_CA),
                 getFontBase64('/fonts/times.ttf'), getFontBase64('/fonts/timesbd.ttf'), getFontBase64('/fonts/timesi.ttf'), getFontBase64('/fonts/timesbi.ttf')
@@ -296,22 +381,14 @@
                     pageSize: 'A4',
                     pageMargins: [50, 70, 50, 80], 
                     header: function(currentPage) {
-                        return { text: 'DOKUMEN LISENSI RESMI & BERBADAN HUKUM - PT CENDEKIA AKSARA EDUKASI', alignment: 'center', fontSize: 8, color: '#94a3b8', bold: true, margin: [0, 20, 0, 0] };
+                        if (currentPage <= 1) return null;
+                        return { text: 'DOKUMEN LISENSI RESMI & BERBADAN HUKUM - PT CENDEKIA AKSARA EDUKASI', alignment: 'center', fontSize: 8, color: '#94a3b8', bold: true, margin: [0, 22, 0, 0] };
                     },
                     footer: function(currentPage, pageCount) {
-                        return {
-                            stack: [
-                                {
-                                    canvas: [
-                                        { type: 'rect', x: 0, y: 0, w: 595.28, h: 50, color: { type: 'linear', x1: 0, y1: 0, x2: 595.28, y2: 0, colorStops: [ { offset: 0, color: '#001f3f' }, { offset: 1, color: '#d4af37' } ] } }
-                                    ]
-                                },
-                                { text: `XXX/CA-LSN/DRAF/202X`, alignment: 'left', color: 'white', fontSize: 9, absolutePosition: { x: 40, y: 15 } },
-                                { text: `Halaman ${currentPage} dari ${pageCount}`, alignment: 'right', color: 'white', fontSize: 9, bold: true, absolutePosition: { x: -40, y: 15 } }
-                            ]
-                        };
+                        return buildLisensiFooter('XXX/CA-LSN/DRAF/202X', currentPage, pageCount);
                     },
                     content: [
+                        ...buildLisensiCover({ isDraft: true, nomor: 'XXX/CA-LSN/DRAF/202X', kelompok, jenis: document.getElementById('n_jenis').value || 'Fiksi', judul: document.getElementById('n_judul').value.trim() || '[ JUDUL NASKAH ]', penulis: document.getElementById('p_nama').value.trim() || '[ NAMA PENULIS ]' }),
                         {
                             margin: [0, 0, 0, 10],
                             columns: [
@@ -702,26 +779,15 @@
                     pageSize: 'A4',
                     pageMargins: [50, 70, 50, 80], 
                     header: function(currentPage) {
-                        return { text: 'DOKUMEN LISENSI RESMI & BERBADAN HUKUM - PT CENDEKIA AKSARA EDUKASI', alignment: 'center', fontSize: 8, color: '#94a3b8', bold: true, margin: [0, 20, 0, 0] };
+                        if (currentPage <= 1) return null;
+                        return { text: 'DOKUMEN LISENSI RESMI & BERBADAN HUKUM - PT CENDEKIA AKSARA EDUKASI', alignment: 'center', fontSize: 8, color: '#94a3b8', bold: true, margin: [0, 22, 0, 0] };
                     },
                     footer: function(currentPage, pageCount) {
-                        return {
-                            stack: [
-                                {
-                                    canvas: [
-                                        {
-                                            type: 'rect', x: 0, y: 0, w: 595.28, h: 50,
-                                            color: { type: 'linear', x1: 0, y1: 0, x2: 595.28, y2: 0, colorStops: [ { offset: 0, color: '#001f3f' }, { offset: 1, color: '#d4af37' } ] }
-                                        }
-                                    ]
-                                },
-                                { text: `${noSurat}`, alignment: 'left', color: 'white', fontSize: 9, absolutePosition: { x: 40, y: 15 } },
-                                { text: `Halaman ${currentPage} dari ${pageCount}`, alignment: 'right', color: 'white', fontSize: 9, bold: true, absolutePosition: { x: -40, y: 15 } }
-                            ]
-                        };
+                        return buildLisensiFooter(noSurat, currentPage, pageCount);
                     },
 
                     content: [
+                        ...buildLisensiCover({ isDraft: false, nomor: noSurat, kelompok, jenis: n_jenis, judul: n_judul, penulis: p_nama, tahun: String(d.getFullYear()) }),
                         {
                             margin: [0, 0, 0, 10],
                             columns: [
@@ -1036,7 +1102,11 @@
                         admin: 'Mukhamad Bayu Aji Tolafudin',
                         tanggalGenerate: serverTimestamp()
                     });
-                    Swal.fire('Berhasil!', 'Kontrak Lisensi Eksklusif 22 Pasal telah berhasil dibuat dan diarsipkan.', 'success');
+                    const matchId = selectedLisBookId || (lisCatalogList.find(x => String(x.judul || '').trim().toLowerCase() === n_judul.trim().toLowerCase())?.id || '');
+                    if (matchId) {
+                        await setDoc(doc(db, 'publishing_catalog', matchId), { nomorLisensi: noSurat, status: { sudahLisensi: true }, updatedAtMs: Date.now() }, { merge: true }).catch(() => {});
+                    }
+                    Swal.fire('Berhasil!', 'Kontrak Lisensi Eksklusif 22 Pasal telah dibuat, diarsipkan, dan disinkronkan ke katalog.', 'success');
                 });
 
             } catch (err) {

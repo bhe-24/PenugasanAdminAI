@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="/css/penerbitan.css">
 
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
 <body>
 
@@ -142,7 +143,8 @@
                     <div class="pub-form-grid-3">
                         <div class="pub-field">
                             <label class="pub-label" for="pJenis">Jenis / Genre</label>
-                            <input type="text" id="pJenis" class="pub-input" value="Novel">
+                            <select id="pJenis" class="pub-select"></select>
+                            <input type="text" id="pJenisCustom" class="pub-input pub-hidden" placeholder="Tulis genre khusus..." style="margin-top:6px;">
                         </div>
                         <div class="pub-field">
                             <label class="pub-label" for="pHalaman">Halaman</label>
@@ -193,8 +195,13 @@
                             <input type="text" id="pWa" class="pub-input" placeholder="08895615630">
                         </div>
                         <div class="pub-field">
-                            <label class="pub-label" for="pHashtags">Hashtag Tambahan</label>
-                            <input type="text" id="pHashtags" class="pub-input" placeholder="#bukubaru #sastra">
+                            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:5px;">
+                                <label class="pub-label" for="pHashtags" style="margin:0;">4 Hashtag (AI / Otomatis)</label>
+                                <button type="button" class="pub-btn pub-btn-gold pub-btn-sm" id="btnAiHashtags" style="padding:3px 8px; font-size:0.68rem;">
+                                    <i class="fa-solid fa-hashtag"></i> Ambil 4 (AI)
+                                </button>
+                            </div>
+                            <input type="text" id="pHashtags" class="pub-input" placeholder="#Novel #Kisah #PenerbitCendekia #Literasi">
                         </div>
                     </div>
                     <div class="pub-field" style="margin-bottom:0;">
@@ -243,7 +250,7 @@
                         </div>
                     </div>
 
-                    <div class="pub-addon-box" id="boxEx" style="margin-bottom:0;">
+                    <div class="pub-addon-box" id="boxEx">
                         <label class="pub-addon-head">
                             <span><i class="fa-solid fa-star" style="color:#7c3aed;"></i> Extra (Stiker / Postcard / Custom)</span>
                             <input type="checkbox" id="aExOn">
@@ -252,6 +259,30 @@
                             <div class="pub-form-grid-2">
                                 <input type="text" id="aExLabel" class="pub-input" value="stiker" placeholder="Nama bonus">
                                 <input type="file" id="aExFile" accept="image/*" class="pub-input" style="padding:6px;">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pub-addon-box" id="boxPo" style="margin-bottom:0;">
+                        <label class="pub-addon-head">
+                            <span><i class="fa-solid fa-bolt" style="color:#dc2626;"></i> Mode Pre-Order (Harga Coret + Periode PO)</span>
+                            <input type="checkbox" id="aPoOn">
+                        </label>
+                        <div class="pub-addon-body pub-hidden" id="bodyPo">
+                            <div class="pub-form-grid-2" style="margin-bottom:8px;">
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="aPoStart">Tanggal Mulai PO</label>
+                                    <input type="date" id="aPoStart" class="pub-input">
+                                </div>
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="aPoEnd">Tanggal Selesai PO</label>
+                                    <input type="date" id="aPoEnd" class="pub-input">
+                                </div>
+                            </div>
+                            <div class="pub-field" style="margin-bottom:0;">
+                                <label class="pub-label" for="aPoPrice">Harga Spesial Pre-Order (Rp)</label>
+                                <input type="number" id="aPoPrice" class="pub-input" min="0" step="500" placeholder="Contoh: 45000">
+                                <div style="font-size:0.68rem; color:#64748b; margin-top:4px;">Harga normal otomatis dicoret di Slide 1 dan diganti harga PO ini.</div>
                             </div>
                         </div>
                     </div>
@@ -301,6 +332,23 @@
                             <i class="fa-solid fa-box-archive"></i> Simpan ke Arsip Poster
                         </button>
                     </div>
+
+                    <!-- PUBLIKASI & INTEGRASI FORMULIR CENDEKIA (QR SLIDE 2) -->
+                    <div style="margin-top:14px; padding:12px; border:1.5px solid #bfdbfe; background:#f0f6fc; border-radius:12px;">
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                            <div>
+                                <div style="font-weight:800; font-size:0.82rem; color:#003366;"><i class="fa-solid fa-qrcode"></i> Publikasikan &amp; Formulir Pemesanan</div>
+                                <div style="font-size:0.72rem; color:#475569;">Otomatis membuat Formulir Cendekia (pembayaran QRIS Gateway + pilihan paket buku) dan menempelkan kode QR ke Slide 2.</div>
+                            </div>
+                            <button type="button" class="pub-btn pub-btn-success pub-btn-sm" id="btnPublishOrderForm">
+                                <i class="fa-solid fa-rocket"></i> Publikasikan &amp; Buat QR Form
+                            </button>
+                        </div>
+                        <div id="orderFormStatusBox" class="pub-hidden" style="margin-top:10px; padding-top:8px; border-top:1px dashed #93c5fd; font-size:0.74rem; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                            <span style="color:#065f46; font-weight:700; word-break:break-all;"><i class="fa-solid fa-circle-check"></i> <a id="orderFormLiveLink" href="#" target="_blank" rel="noopener"></a></span>
+                            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnCopyOrderFormLink"><i class="fa-regular fa-copy"></i> Salin Link</button>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- DRAFT CAPTION -->
@@ -338,6 +386,7 @@
         import { doc, getDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
         import {
             LOCAL_LOGO_PATH,
+            BOOK_GENRES,
             PUBLISHING_PALETTES,
             DEFAULT_ORDER_WA,
             getPaletteById,
@@ -346,8 +395,10 @@
             formatIndoDate,
             compressImageFile,
             loadImageSafe,
+            generateQrDataUrl,
             extractPaletteFromImage,
             formatBlurbSingleParagraph,
+            generateLocalFourHashtags,
             buildLaunchCaption,
             drawPosterSlide1,
             drawPosterSlide2,
@@ -392,11 +443,66 @@
         let bmDataUrl = '';
         let gcDataUrl = '';
         let exDataUrl = '';
+        let selectedBookOrderFormSlug = '';
+        let selectedBookOrderFormUrl = '';
         let editingArchiveId = null;
 
-        const imgCache = { logoImg: null, coverImg: null, bookmarkImg: null, ganciImg: null, extraImg: null };
+        const imgCache = { logoImg: null, coverImg: null, bookmarkImg: null, ganciImg: null, extraImg: null, orderQrImg: null };
         const c1 = document.getElementById('canvasSlide1');
         const c2 = document.getElementById('canvasSlide2');
+
+        function populateGenreSelect() {
+            const sel = document.getElementById('pJenis');
+            sel.innerHTML = BOOK_GENRES.map(g => `<option value="${escHtml(g)}">${escHtml(g)}</option>`).join('') +
+                `<option value="__custom__">Lainnya (tulis manual)...</option>`;
+        }
+
+        function getSelectedGenre() {
+            const val = document.getElementById('pJenis').value;
+            if (val === '__custom__') return document.getElementById('pJenisCustom').value.trim() || 'Novel';
+            return val || 'Novel';
+        }
+
+        function setSelectedGenre(genreVal) {
+            const sel = document.getElementById('pJenis');
+            const custom = document.getElementById('pJenisCustom');
+            const clean = String(genreVal || 'Novel').trim();
+            const found = BOOK_GENRES.find(g => g.toLowerCase() === clean.toLowerCase());
+            if (found) {
+                sel.value = found;
+                custom.classList.add('pub-hidden');
+                custom.value = '';
+            } else {
+                sel.value = '__custom__';
+                custom.classList.remove('pub-hidden');
+                custom.value = clean;
+            }
+        }
+
+        function syncOrderFormUI() {
+            const box = document.getElementById('orderFormStatusBox');
+            const linkEl = document.getElementById('orderFormLiveLink');
+            if (selectedBookOrderFormUrl) {
+                box.classList.remove('pub-hidden');
+                linkEl.href = selectedBookOrderFormUrl;
+                linkEl.textContent = selectedBookOrderFormUrl;
+            } else {
+                box.classList.add('pub-hidden');
+                linkEl.href = '#';
+                linkEl.textContent = '';
+            }
+        }
+
+        async function refreshOrderQrAsset() {
+            if (!selectedBookOrderFormUrl) {
+                imgCache.orderQrImg = null;
+                syncOrderFormUI();
+                return;
+            }
+            const qrUrl = await generateQrDataUrl(selectedBookOrderFormUrl, 260);
+            imgCache.orderQrImg = await loadImageSafe(qrUrl);
+            syncOrderFormUI();
+        }
 
         function slugFile(str) {
             return String(str || 'poster').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'poster';
@@ -408,8 +514,8 @@
                 tagline: document.getElementById('pTagline').value.trim() || 'karya terbaru',
                 penulis: document.getElementById('pPenulis').value.trim() || 'Nama Penulis',
                 igPenulis: document.getElementById('pIg').value.trim().replace(/^@+/, ''),
-                jenis: document.getElementById('pJenis').value.trim() || 'Novel',
-                halaman: document.getElementById('pHalaman').value.trim() || '100',
+                jenis: getSelectedGenre(),
+                halaman: document.getElementById('pHalaman').value.trim() || '148',
                 ukuran: document.getElementById('pUkuran').value.trim() || '14x20cm',
                 jenisCover: document.getElementById('pCoverType').value.trim() || 'softcover',
                 jenisIsi: document.getElementById('pIsiType').value.trim() || 'hitam putih',
@@ -422,8 +528,16 @@
                 hashtags: document.getElementById('pHashtags').value.trim(),
                 blurb: document.getElementById('pBlurb').value.trim(),
                 linkShopee: selectedBookShopeeLink,
+                orderFormSlug: selectedBookOrderFormSlug,
+                orderFormUrl: selectedBookOrderFormUrl,
                 status: selectedBookStatus,
                 palette: { ...activePalette },
+                preorder: {
+                    enabled: document.getElementById('aPoOn').checked,
+                    start: document.getElementById('aPoStart').value || '',
+                    end: document.getElementById('aPoEnd').value || '',
+                    price: Math.max(0, Math.round(Number(document.getElementById('aPoPrice').value) || 0))
+                },
                 addons: {
                     bookmark: { enabled: document.getElementById('aBmOn').checked, label: document.getElementById('aBmLabel').value.trim() || 'bookmark' },
                     ganci: { enabled: document.getElementById('aGcOn').checked, label: document.getElementById('aGcLabel').value.trim() || 'ganci' },
@@ -507,7 +621,8 @@
             const map = [
                 ['aBmOn', 'boxBm', 'bodyBm'],
                 ['aGcOn', 'boxGc', 'bodyGc'],
-                ['aExOn', 'boxEx', 'bodyEx']
+                ['aExOn', 'boxEx', 'bodyEx'],
+                ['aPoOn', 'boxPo', 'bodyPo']
             ];
             for (const [chk, box, body] of map) {
                 const on = document.getElementById(chk).checked;
@@ -521,17 +636,22 @@
                 selectedBookId = '';
                 selectedBookStatus = {};
                 selectedBookShopeeLink = '';
+                selectedBookOrderFormSlug = '';
+                selectedBookOrderFormUrl = '';
+                await refreshOrderQrAsset();
                 return;
             }
             selectedBookId = book.id || '';
             selectedBookStatus = book.status || {};
             selectedBookShopeeLink = book.linkShopee || '';
+            selectedBookOrderFormSlug = book.orderFormSlug || '';
+            selectedBookOrderFormUrl = book.orderFormUrl || (selectedBookOrderFormSlug ? `https://www.edu-cendekia.my.id/f/${selectedBookOrderFormSlug}` : '');
             document.getElementById('catalogSelect').value = selectedBookId;
 
             document.getElementById('pJudul').value = book.judul || '';
             document.getElementById('pPenulis').value = book.penulis || '';
             document.getElementById('pIg').value = book.igPenulis ? '@' + String(book.igPenulis).replace(/^@+/, '') : '';
-            document.getElementById('pJenis').value = book.jenis || 'Novel';
+            setSelectedGenre(book.jenis || 'Novel');
             document.getElementById('pHalaman').value = book.halaman || '';
             document.getElementById('pUkuran').value = book.ukuran || '14x20cm';
             document.getElementById('pCoverType').value = book.jenisCover || 'softcover';
@@ -556,6 +676,10 @@
             document.getElementById('aGcLabel').value = book.addons?.ganci?.label || 'ganci';
             document.getElementById('aExOn').checked = Boolean(book.addons?.extra?.enabled);
             document.getElementById('aExLabel').value = book.addons?.extra?.label || 'stiker';
+            document.getElementById('aPoOn').checked = Boolean(book.preorder?.enabled);
+            document.getElementById('aPoStart').value = book.preorder?.start || '';
+            document.getElementById('aPoEnd').value = book.preorder?.end || '';
+            document.getElementById('aPoPrice').value = book.preorder?.price || '';
             syncAddonBoxes();
 
             activePalette = book.customPalette
@@ -564,6 +688,7 @@
             syncColorInputs();
             renderPaletteSwatches();
             captionDirty = false;
+            await refreshOrderQrAsset();
             await refreshImageAssets();
             renderPosters(true);
         }
@@ -660,10 +785,10 @@
                         selectedBookId = a.bookId || '';
                         const cfg = a.config || {};
                         document.getElementById('pJudul').value = cfg.judul || a.judul || '';
-                        document.getElementById('pTagline').value = cfg.tagline || 'KARYA TERBITAN TERBARU';
+                        document.getElementById('pTagline').value = cfg.tagline || 'karya terbaru';
                         document.getElementById('pPenulis').value = cfg.penulis || a.penulis || '';
                         document.getElementById('pIg').value = cfg.igPenulis ? '@' + cfg.igPenulis : '';
-                        document.getElementById('pJenis').value = cfg.jenis || 'Novel';
+                        setSelectedGenre(cfg.jenis || 'Novel');
                         document.getElementById('pHalaman').value = cfg.halaman || '';
                         document.getElementById('pUkuran').value = cfg.ukuran || '14x20cm';
                         document.getElementById('pCoverType').value = cfg.jenisCover || 'softcover';
@@ -685,7 +810,15 @@
                         document.getElementById('aGcLabel').value = cfg.addons?.ganci?.label || 'ganci';
                         document.getElementById('aExOn').checked = Boolean(cfg.addons?.extra?.enabled);
                         document.getElementById('aExLabel').value = cfg.addons?.extra?.label || 'stiker';
+                        document.getElementById('aPoOn').checked = Boolean(cfg.preorder?.enabled);
+                        document.getElementById('aPoStart').value = cfg.preorder?.start || '';
+                        document.getElementById('aPoEnd').value = cfg.preorder?.end || '';
+                        document.getElementById('aPoPrice').value = cfg.preorder?.price || '';
                         syncAddonBoxes();
+
+                        selectedBookOrderFormSlug = cfg.orderFormSlug || '';
+                        selectedBookOrderFormUrl = cfg.orderFormUrl || '';
+                        await refreshOrderQrAsset();
 
                         activePalette = cfg.palette ? { ...cfg.palette } : { ...PUBLISHING_PALETTES[0] };
                         syncColorInputs();
@@ -733,10 +866,14 @@
             };
         });
 
-        ['pJudul', 'pTagline', 'pPenulis', 'pIg', 'pJenis', 'pHalaman', 'pUkuran', 'pCoverType', 'pIsiType', 'pHarga', 'pTerbit', 'pBonusText', 'pQrcbn', 'pIsbn', 'pWa', 'pHashtags', 'pBlurb', 'aBmLabel', 'aGcLabel', 'aExLabel'].forEach(id => {
+        ['pJudul', 'pTagline', 'pPenulis', 'pIg', 'pJenisCustom', 'pHalaman', 'pUkuran', 'pCoverType', 'pIsiType', 'pHarga', 'pTerbit', 'pBonusText', 'pQrcbn', 'pIsbn', 'pWa', 'pHashtags', 'pBlurb', 'aBmLabel', 'aGcLabel', 'aExLabel', 'aPoStart', 'aPoEnd', 'aPoPrice'].forEach(id => {
             document.getElementById(id).addEventListener('input', () => renderPosters());
         });
-        ['aBmOn', 'aGcOn', 'aExOn'].forEach(id => {
+        document.getElementById('pJenis').addEventListener('change', (e) => {
+            document.getElementById('pJenisCustom').classList.toggle('pub-hidden', e.target.value !== '__custom__');
+            renderPosters();
+        });
+        ['aBmOn', 'aGcOn', 'aExOn', 'aPoOn'].forEach(id => {
             document.getElementById(id).addEventListener('change', () => { syncAddonBoxes(); renderPosters(); });
         });
         ['cBg', 'cAccent1', 'cAccent2', 'cRibbon'].forEach(id => {
@@ -874,7 +1011,159 @@
             }
         };
 
+        document.getElementById('btnAiHashtags').onclick = async () => {
+            const blurb = document.getElementById('pBlurb').value.trim();
+            const judul = document.getElementById('pJudul').value.trim();
+            const jenis = getSelectedGenre();
+            const btn = document.getElementById('btnAiHashtags');
+            const ori = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> AI...';
+            try {
+                let tags = '';
+                let usedFallback = false;
+                try {
+                    const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+                    const res = await fetch('/api/central', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                        body: JSON.stringify({ action: 'penerbitan-generate-hashtags', judul, jenis, blurb })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data.hashtags) throw new Error(data.error || `HTTP ${res.status}`);
+                    tags = data.hashtags;
+                } catch (_) {
+                    usedFallback = true;
+                    tags = generateLocalFourHashtags(judul, jenis, blurb);
+                }
+                document.getElementById('pHashtags').value = tags;
+                captionDirty = false;
+                renderPosters(true);
+                if (selectedBookId) {
+                    await patchCatalogBook(selectedBookId, { hashtags: tags }).catch(() => {});
+                }
+                Swal.fire({ toast: true, position: 'top-end', icon: usedFallback ? 'info' : 'success', title: '4 hashtag siap digunakan!', showConfirmButton: false, timer: 1800 });
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = ori;
+            }
+        };
+
+        document.getElementById('btnCopyOrderFormLink').onclick = async () => {
+            if (!selectedBookOrderFormUrl) return;
+            await navigator.clipboard.writeText(selectedBookOrderFormUrl).catch(() => {});
+            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Link formulir disalin!', showConfirmButton: false, timer: 1600 });
+        };
+
+        document.getElementById('btnPublishOrderForm').onclick = async () => {
+            const cfg = buildConfigFromForm();
+            if (!cfg.judul || cfg.judul === 'Judul Buku') {
+                return Swal.fire('Judul Belum Diisi', 'Isi judul buku terlebih dahulu sebelum mempublikasikan formulir.', 'warning');
+            }
+            const activePrice = cfg.preorder?.enabled && cfg.preorder.price > 0 ? cfg.preorder.price : (cfg.harga || 0);
+            if (activePrice <= 0) {
+                return Swal.fire('Harga Belum Diisi', 'Masukkan harga buku (atau harga PO) agar pilihan pembayaran di formulir sesuai.', 'warning');
+            }
+            const btn = document.getElementById('btnPublishOrderForm');
+            const ori = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Membuat Formulir...';
+            try {
+                const bonuses = [];
+                if (cfg.addons?.bookmark?.enabled) bonuses.push(cfg.addons.bookmark.label || 'Bookmark');
+                if (cfg.addons?.ganci?.enabled) bonuses.push(cfg.addons.ganci.label || 'Ganci');
+                if (cfg.addons?.extra?.enabled) bonuses.push(cfg.addons.extra.label || 'Bonus');
+                const pkgLabel = bonuses.length
+                    ? `${cfg.judul} (+ Free ${bonuses.join(' & ')})`
+                    : `${cfg.judul} (Edisi ${cfg.preorder?.enabled ? 'Pre-Order' : 'Reguler'})`;
+                const slugCand = selectedBookOrderFormSlug || `buku-${slugFile(cfg.judul).slice(0, 28)}`;
+
+                const formPayload = {
+                    slug: slugCand,
+                    previousSlug: selectedBookOrderFormSlug || '',
+                    title: `${cfg.preorder?.enabled ? 'Pre-Order' : 'Pemesanan'} Buku: ${cfg.judul}`,
+                    description: `Formulir resmi ${cfg.preorder?.enabled ? 'Pre-Order' : 'pemesanan'} buku "${cfg.judul}" karya ${cfg.penulis} terbitan Penerbit Cendekia Aksara.`,
+                    themeColor: cfg.palette?.ribbonBg || '#003366',
+                    visibility: 'link_only',
+                    status: 'active',
+                    startsAt: cfg.preorder?.enabled ? (cfg.preorder.start ? `${cfg.preorder.start}T00:00` : '') : '',
+                    expiresAt: cfg.preorder?.enabled ? (cfg.preorder.end ? `${cfg.preorder.end}T23:59` : '') : '',
+                    collectEmail: true,
+                    limitOneResponse: false,
+                    showProgressBar: true,
+                    confirmMessage: `Terima kasih! Pesanan buku "${cfg.judul}" Anda telah kami catat. Tim Penerbit Cendekia Aksara akan memproses konfirmasi melalui WhatsApp.`,
+                    payment: {
+                        mode: 'mandatory',
+                        title: `Pembayaran Buku ${cfg.judul}`,
+                        description: 'Pembayaran otomatis menggunakan QRIS Cendekia Aksara sesuai jumlah buku yang dipesan.',
+                        fixedAmount: 0,
+                        baseAmount: 0,
+                        adminFeeMode: 'auto',
+                        adminFeeValue: 0,
+                        allowFallbackManual: true,
+                        useGlobalQris: true
+                    },
+                    sections: [
+                        {
+                            id: 'sec_order_1',
+                            title: 'Data Pemesan & Pilihan Buku',
+                            description: 'Pastikan nomor WhatsApp dan alamat pengiriman diisi dengan lengkap.',
+                            afterSectionAction: 'submit',
+                            items: [
+                                { id: 'q_nama', type: 'short_text', title: 'Nama Lengkap Pemesan', required: true, validation: 'none' },
+                                { id: 'q_wa', type: 'short_text', title: 'Nomor WhatsApp Aktif', required: true, validation: 'none' },
+                                { id: 'q_alamat', type: 'paragraph', title: 'Alamat Lengkap Pengiriman', required: true },
+                                {
+                                    id: 'q_paket',
+                                    type: 'multiple_choice',
+                                    title: 'Pilihan Paket Buku',
+                                    required: true,
+                                    enablePricing: true,
+                                    enableQty: true,
+                                    options: [
+                                        { text: pkgLabel, price: activePrice, goTo: 'next' }
+                                    ]
+                                },
+                                { id: 'q_catatan', type: 'short_text', title: 'Catatan Tambahan (opsional)', required: false, validation: 'none' }
+                            ]
+                        }
+                    ]
+                };
+
+                const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+                const res = await fetch('/api/central', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+                    body: JSON.stringify({ action: 'form-admin-save', form: formPayload })
+                });
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.ok || !data.form) throw new Error(data.error || `HTTP ${res.status}`);
+
+                selectedBookOrderFormSlug = data.form.displaySlug || data.form.slug;
+                selectedBookOrderFormUrl = `https://www.edu-cendekia.my.id/f/${selectedBookOrderFormSlug}`;
+                await refreshOrderQrAsset();
+
+                if (selectedBookId) {
+                    await patchCatalogBook(selectedBookId, {
+                        orderFormSlug: selectedBookOrderFormSlug,
+                        orderFormUrl: selectedBookOrderFormUrl,
+                        preorder: cfg.preorder
+                    }).catch(() => {});
+                }
+                captionDirty = false;
+                renderPosters(true);
+                Swal.fire('Formulir & QR Aktif!', `Formulir pemesanan telah terhubung dan kode QR otomatis ditempelkan ke Slide 2.\n${selectedBookOrderFormUrl}`, 'success');
+            } catch (err) {
+                console.error(err);
+                Swal.fire('Gagal Publikasi Formulir', err.message, 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = ori;
+            }
+        };
+
         async function boot() {
+            populateGenreSelect();
             document.getElementById('pTerbit').value = formatIndoMonthYear();
             document.getElementById('pWa').value = DEFAULT_ORDER_WA;
             renderPaletteSwatches();

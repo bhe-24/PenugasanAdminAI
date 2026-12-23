@@ -123,17 +123,45 @@ export function buildDocDef(data, opts = {}) {
         ]);
 
     const content = [
-        // ===== SAMPUL =====
-        { text: '\n\n\n\n' },
-        garis(4, [0, 0, 0, 5]), garis(1, [0, 0, 0, 0]),
-        { text: ['\n\nMEMORANDUM OF UNDERSTANDING\n', { text: '(NOTA KESEPAHAMAN PENERBITAN NASKAH)\n\n', fontSize: 13, bold: false }], fontSize: 21, bold: true, alignment: 'center', lineHeight: 1.4 },
-        { text: runs([`PENERBITAN NASKAH — KLASIFIKASI ${skema.label.toUpperCase()}\n`, C(judul, 'Judul Naskah')]), fontSize: 15, bold: true, alignment: 'center', margin: [0, 8, 0, 36] },
-        { text: 'ANTARA\n', fontSize: 13, alignment: 'center', margin: [0, 0, 0, 14] },
-        { text: 'KOMUNITAS CENDEKIA AKSARA\n(Penerbit)', fontSize: 16, bold: true, alignment: 'center' },
-        { text: 'DENGAN\n', fontSize: 13, alignment: 'center', margin: [0, 14, 0, 14] },
-        { text: runs([C(penulisNama, 'Nama Penulis'), '\n(Penulis)']), fontSize: 16, bold: true, alignment: 'center' },
-        { text: '\n\n\n' }, garis(1, [0, 0, 0, 5]), garis(4, [0, 0, 0, 0]),
-        { text: `\nNomor: ${nomorSurat}\nTahun ${tahun}`, fontSize: 11, alignment: 'center', pageBreak: 'after' },
+        // ===== SAMPUL EKSEKUTIF NAVY-EMAS =====
+        {
+            margin: [-62, -72, -62, 0],
+            canvas: [
+                { type: 'rect', x: 0, y: 0, w: 595.28, h: 120, color: '#001f3f' },
+                { type: 'rect', x: 0, y: 120, w: 595.28, h: 8, color: '#d4af37' },
+                { type: 'rect', x: 0, y: 132, w: 595.28, h: 2, color: '#003366' }
+            ]
+        },
+        { text: 'PT CENDEKIA AKSARA EDUKASI', fontSize: 13, bold: true, color: '#ffffff', alignment: 'center', margin: [0, -82, 0, 2] },
+        { text: 'DEWAN REDAKSI & PENERBITAN CENDEKIA AKSARA', fontSize: 9, bold: true, color: '#f3da7b', alignment: 'center', margin: [0, 0, 0, 68] },
+        assets.logo
+            ? { image: assets.logo, width: 78, alignment: 'center', margin: [0, 12, 0, 18] }
+            : { text: '', margin: [0, 20, 0, 20] },
+        { text: 'NOTA KESEPAHAMAN PENERBITAN NASKAH', fontSize: 18, bold: true, color: '#001f3f', alignment: 'center', margin: [0, 0, 0, 4] },
+        { text: '(MEMORANDUM OF UNDERSTANDING)', fontSize: 11.5, italics: true, color: '#7c5f28', alignment: 'center', margin: [0, 0, 0, 14] },
+        { canvas: [{ type: 'line', x1: 120, y1: 0, x2: 351, y2: 0, lineWidth: 2, lineColor: '#d4af37' }], margin: [0, 0, 0, 26] },
+        {
+            margin: [18, 0, 18, 30],
+            table: {
+                widths: [130, 10, '*'],
+                body: [
+                    [{ text: 'Judul Naskah', bold: true, color: '#001f3f', fillColor: '#f4f7fb', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#f4f7fb', margin: [0, 9, 0, 9] }, { text: runs(C(judul, 'Judul Naskah')), bold: true, color: '#0f172a', fillColor: '#f4f7fb', margin: [4, 9, 10, 9] }],
+                    [{ text: 'Klasifikasi', bold: true, color: '#001f3f', fillColor: '#ffffff', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#ffffff', margin: [0, 9, 0, 9] }, { text: skema.label, bold: true, color: '#0f172a', fillColor: '#ffffff', margin: [4, 9, 10, 9] }],
+                    [{ text: 'Pihak Pertama', bold: true, color: '#001f3f', fillColor: '#f4f7fb', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#f4f7fb', margin: [0, 9, 0, 9] }, { text: 'PT Cendekia Aksara Edukasi (Penerbit)', color: '#0f172a', fillColor: '#f4f7fb', margin: [4, 9, 10, 9] }],
+                    [{ text: 'Pihak Kedua', bold: true, color: '#001f3f', fillColor: '#ffffff', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#ffffff', margin: [0, 9, 0, 9] }, { text: runs([C(penulisNama, 'Nama Penulis'), ' (Penulis)']), bold: true, color: '#0f172a', fillColor: '#ffffff', margin: [4, 9, 10, 9] }],
+                    [{ text: 'Nomor Dokumen', bold: true, color: '#001f3f', fillColor: '#f4f7fb', margin: [10, 9, 4, 9] }, { text: ':', fillColor: '#f4f7fb', margin: [0, 9, 0, 9] }, { text: nomorSurat, color: '#0f172a', fillColor: '#f4f7fb', margin: [4, 9, 10, 9] }]
+                ]
+            },
+            layout: {
+                hLineWidth: () => 0.75,
+                vLineWidth: (i) => (i === 0 ? 4 : (i === 3 ? 0.75 : 0)),
+                hLineColor: () => '#cbd5e1',
+                vLineColor: (i) => (i === 0 ? '#d4af37' : '#cbd5e1')
+            }
+        },
+        { text: 'PERJANJIAN KERJA SAMA RESMI ANTARA PENERBIT DAN PENULIS\nDILINDUNGI SISTEM VERIFIKASI ELEKTRONIK CASE', fontSize: 8.5, color: '#64748b', alignment: 'center', lineHeight: 1.4, margin: [0, 56, 0, 26] },
+        { canvas: [{ type: 'line', x1: 0, y1: 0, x2: 471, y2: 0, lineWidth: 2, lineColor: '#001f3f' }, { type: 'line', x1: 0, y1: 4, x2: 471, y2: 4, lineWidth: 1, lineColor: '#d4af37' }], margin: [0, 0, 0, 12] },
+        { text: `TAHUN ${tahun}  •  DOKUMEN RESMI BERBADAN HUKUM`, fontSize: 9.5, bold: true, color: '#001f3f', alignment: 'center', pageBreak: 'after' },
 
         // ===== KOP SURAT =====
         {
