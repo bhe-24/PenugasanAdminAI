@@ -1,0 +1,986 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Pusat Katalog &amp; Naskah Penerbitan - Admin Cendekia Aksara</title>
+
+    <link rel="icon" type="image/png" sizes="512x512" href="/img/icon-512x512.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
+    <link rel="stylesheet" href="/css/penerbitan.css">
+
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+</head>
+<body>
+
+    <header class="pub-topbar">
+        <div class="pub-topbar-inner">
+            <a href="/admin/penerbitan.html" class="pub-brand">
+                <img src="/img/icon-512x512.png" alt="Logo Cendekia Aksara">
+                <div>
+                    <div class="pub-brand-title">Redaksi &amp; Penerbitan</div>
+                    <div class="pub-brand-sub" id="adminIdentitySub">Memverifikasi akun admin...</div>
+                </div>
+            </a>
+
+            <nav class="pub-nav-strip" aria-label="Navigasi Penerbitan">
+                <a href="/admin/penerbitan.html" class="pub-nav-link active">
+                    <i class="fa-solid fa-book"></i> Katalog
+                </a>
+                <a href="/admin/poster-penerbitan.html" class="pub-nav-link">
+                    <i class="fa-solid fa-images"></i> Studio Poster
+                </a>
+                <a href="/admin/sertifikat-penerbitan.html" class="pub-nav-link">
+                    <i class="fa-solid fa-award"></i> Studio Sertifikat
+                </a>
+                <a href="/admin/index.html?section=penerbitan" class="pub-nav-link is-back">
+                    <i class="fa-solid fa-arrow-left"></i> Dashboard Admin
+                </a>
+            </nav>
+        </div>
+    </header>
+
+    <main class="pub-container">
+        <section class="pub-hero">
+            <div>
+                <h1><i class="fa-solid fa-book-bookmark" style="color:#d4af37;"></i> Pusat Katalog &amp; Naskah Penerbitan</h1>
+                <p>Satu sumber data terisolasi untuk seluruh buku terbitan PT Cendekia Aksara Edukasi. Simpan cover, blurb, harga, add-on, legalitas (QRCBN/ISBN/MOU/Lisensi/Hak Cipta), status Shopee/Tokopedia, penjualan, serta status sertifikat penulis &amp; buku — terhubung langsung ke Studio Poster dan Studio Sertifikat.</p>
+            </div>
+            <div class="pub-hero-actions">
+                <button type="button" class="pub-btn pub-btn-gold" id="btnAddBookHero">
+                    <i class="fa-solid fa-plus"></i> Tambah Naskah / Buku
+                </button>
+                <button type="button" class="pub-btn pub-btn-outline" id="btnImportLegacy" style="background:rgba(255,255,255,0.14); color:#fff; border-color:rgba(255,255,255,0.32);">
+                    <i class="fa-solid fa-file-import"></i> Impor Data Lama
+                </button>
+            </div>
+        </section>
+
+        <!-- KPI GRID -->
+        <section class="pub-kpi-grid" aria-label="Ringkasan Penerbitan">
+            <div class="pub-kpi-card">
+                <div class="pub-kpi-label">Total Buku</div>
+                <div class="pub-kpi-val" id="kpiTotal">0</div>
+                <div class="pub-kpi-sub" id="kpiTotalSub">Terdata di katalog</div>
+            </div>
+            <div class="pub-kpi-card is-green">
+                <div class="pub-kpi-label">Sudah Terbit</div>
+                <div class="pub-kpi-val" id="kpiTerbit">0</div>
+                <div class="pub-kpi-sub" id="kpiTerjualSub">0 eks. terjual</div>
+            </div>
+            <div class="pub-kpi-card is-amber">
+                <div class="pub-kpi-label">Di Shopee</div>
+                <div class="pub-kpi-val" id="kpiShopee">0</div>
+                <div class="pub-kpi-sub" id="kpiTokpedSub">0 di Tokopedia</div>
+            </div>
+            <div class="pub-kpi-card is-blue">
+                <div class="pub-kpi-label">Ber-QRCBN / ISBN</div>
+                <div class="pub-kpi-val" id="kpiQrcbn">0</div>
+                <div class="pub-kpi-sub">Nomor katalog aktif</div>
+            </div>
+            <div class="pub-kpi-card is-purple">
+                <div class="pub-kpi-label">Surat Hak Cipta</div>
+                <div class="pub-kpi-val" id="kpiHakCipta">0</div>
+                <div class="pub-kpi-sub" id="kpiMouSub">0 MOU / Lisensi</div>
+            </div>
+            <div class="pub-kpi-card is-gold">
+                <div class="pub-kpi-label">Sertifikat Diterima</div>
+                <div class="pub-kpi-val" id="kpiCertDone">0</div>
+                <div class="pub-kpi-sub">Penulis / Buku lengkap</div>
+            </div>
+        </section>
+
+        <!-- TOOLBAR -->
+        <section class="pub-toolbar">
+            <div style="position:relative;">
+                <input type="text" id="searchInput" class="pub-input" placeholder="Cari judul, penulis, @ig, kode katalog, QRCBN/ISBN...">
+            </div>
+            <select id="filterSelect" class="pub-select">
+                <option value="all">Semua Status</option>
+                <option value="terbit">Sudah Terbit</option>
+                <option value="draft">Belum Terbit / Draft</option>
+                <option value="shopee">Sudah di Shopee</option>
+                <option value="no-shopee">Belum di Shopee</option>
+                <option value="qrcbn">Sudah Ber-QRCBN / ISBN</option>
+                <option value="hakcipta">Sudah Punya Hak Cipta</option>
+                <option value="cert-pending">Sertifikat Belum Lengkap</option>
+            </select>
+            <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnExportCsv">
+                <i class="fa-solid fa-file-csv"></i> Ekspor CSV
+            </button>
+            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnRefresh">
+                <i class="fa-solid fa-rotate"></i> Segarkan
+            </button>
+        </section>
+
+        <!-- CATALOG GRID -->
+        <section id="booksGrid" class="pub-books-grid"></section>
+        <section id="booksEmpty" class="pub-empty pub-hidden">
+            <i class="fa-solid fa-book-open"></i>
+            <h3 style="margin:0 0 6px; color:#003366;">Belum ada data buku pada filter ini</h3>
+            <p style="margin:0 0 16px; font-size:0.84rem;">Tambahkan naskah/buku baru atau klik <b>Impor Data Lama</b> untuk menarik arsip dari CASBN, Pustaka Terbit, dan Royalti secara otomatis tanpa menduplikasi judul.</p>
+            <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
+                <button type="button" class="pub-btn pub-btn-gold" id="btnAddBookEmpty">
+                    <i class="fa-solid fa-plus"></i> Tambah Buku Pertama
+                </button>
+                <button type="button" class="pub-btn pub-btn-outline" id="btnImportEmpty">
+                    <i class="fa-solid fa-file-import"></i> Impor Data Lama
+                </button>
+            </div>
+        </section>
+    </main>
+
+    <!-- MODAL TAMBAH / EDIT BUKU (4 TAB) -->
+    <div class="pub-modal-backdrop" id="bookModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+        <div class="pub-modal-box">
+            <div class="pub-modal-head">
+                <h3 id="modalTitle"><i class="fa-solid fa-book-medical"></i> Tambah Naskah / Buku Penerbitan</h3>
+                <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnCloseModal">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <div class="pub-tabs" style="width:100%; margin-bottom:14px;">
+                <button type="button" class="pub-tab-btn active" data-mtab="info"><i class="fa-solid fa-circle-info"></i> 1. Info &amp; Blurb</button>
+                <button type="button" class="pub-tab-btn" data-mtab="media"><i class="fa-solid fa-image"></i> 2. Cover &amp; Add-on</button>
+                <button type="button" class="pub-tab-btn" data-mtab="legal"><i class="fa-solid fa-scale-balanced"></i> 3. Legal &amp; Toko</button>
+                <button type="button" class="pub-tab-btn" data-mtab="cert"><i class="fa-solid fa-award"></i> 4. Sertifikat &amp; Jual</button>
+            </div>
+
+            <form id="bookForm">
+                <input type="hidden" id="fBookId">
+
+                <!-- TAB 1: INFO BUKU & BLURB -->
+                <div class="modal-pane" data-mpane="info">
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="fKode">Kode Katalog (Otomatis)</label>
+                            <input type="text" id="fKode" class="pub-input" placeholder="PB-202612-XXXX">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fBulanTerbit">Bulan &amp; Tahun Terbit</label>
+                            <input type="text" id="fBulanTerbit" class="pub-input" placeholder="Desember 2026">
+                        </div>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="fJudul">Judul Buku / Naskah *</label>
+                        <input type="text" id="fJudul" class="pub-input" required placeholder="Contoh: Shakuntala">
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="fPenulis">Nama Penulis *</label>
+                            <input type="text" id="fPenulis" class="pub-input" required placeholder="Contoh: Widowati">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fIg">Instagram Penulis (opsional)</label>
+                            <input type="text" id="fIg" class="pub-input" placeholder="@cerita.widowati">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-3">
+                        <div class="pub-field">
+                            <label class="pub-label" for="fJenis">Jenis / Genre</label>
+                            <input type="text" id="fJenis" class="pub-input" placeholder="Dialog puisi / Novel">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fHalaman">Tebal (halaman)</label>
+                            <input type="text" id="fHalaman" class="pub-input" placeholder="69">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fUkuran">Ukuran Buku</label>
+                            <input type="text" id="fUkuran" class="pub-input" placeholder="14x20 cm">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-3">
+                        <div class="pub-field">
+                            <label class="pub-label" for="fJenisCover">Jenis Cover</label>
+                            <select id="fJenisCover" class="pub-select">
+                                <option value="softcover">Softcover</option>
+                                <option value="hardcover">Hardcover</option>
+                                <option value="e-book">E-Book</option>
+                            </select>
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fJenisIsi">Cetak Isi</label>
+                            <select id="fJenisIsi" class="pub-select">
+                                <option value="hitam putih">Hitam Putih</option>
+                                <option value="full color">Full Color</option>
+                                <option value="digital">Digital</option>
+                            </select>
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fHarga">Harga Jual (Rp)</label>
+                            <input type="number" id="fHarga" class="pub-input" min="0" step="500" placeholder="40500">
+                        </div>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="fBlurb">Blurb / Sinopsis Buku</label>
+                        <textarea id="fBlurb" class="pub-textarea" rows="4" placeholder="Tuliskan sinopsis atau blurb yang akan otomatis tampil pada Slide 2 poster dan draft caption..."></textarea>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="fHashtags">Hashtag Tambahan (opsional)</label>
+                        <input type="text" id="fHashtags" class="pub-input" placeholder="#dialogpuisi #puisiindah #fiksiindonesia">
+                    </div>
+                </div>
+
+                <!-- TAB 2: COVER, PALET & ADD-ON -->
+                <div class="modal-pane pub-hidden" data-mpane="media">
+                    <div class="pub-field">
+                        <label class="pub-label">Cover Buku (1 Upload otomatis dipakai di 3 slot Poster &amp; Sertifikat Nonformal)</label>
+                        <label class="pub-upload-box" for="fCoverFile">
+                            <img id="fCoverPreview" class="pub-upload-thumb" src="/img/icon-192x192.png" alt="Preview Cover">
+                            <div style="flex:1; min-width:0;">
+                                <div style="font-weight:700; color:#003366; font-size:0.82rem;">Klik untuk unggah foto cover buku</div>
+                                <div style="font-size:0.72rem; color:#64748b;" id="fCoverStatus">Otomatis dikompresi agar cepat disimpan di katalog.</div>
+                            </div>
+                            <input type="file" id="fCoverFile" accept="image/*" style="display:none;">
+                        </label>
+                        <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnAutoPaletteModal">
+                                <i class="fa-solid fa-wand-magic-sparkles"></i> Auto-Sesuaikan Palet dari Cover
+                            </button>
+                            <button type="button" class="pub-btn pub-btn-danger pub-btn-sm" id="btnClearCover">
+                                <i class="fa-solid fa-trash"></i> Hapus Cover
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="pub-field">
+                        <label class="pub-label">Palet Warna Default Buku</label>
+                        <div class="pub-palette-grid" id="modalPaletteGrid"></div>
+                        <div style="font-size:0.72rem; color:#64748b; margin-top:5px;" id="modalPaletteInfo"></div>
+                    </div>
+
+                    <hr class="pub-divider">
+                    <div class="pub-label" style="margin-bottom:8px;">Add-on Bonus Buku (Hanya tampil di Poster jika diaktifkan)</div>
+
+                    <!-- Bookmark -->
+                    <div class="pub-addon-box" id="boxAddonBookmark">
+                        <label class="pub-addon-head">
+                            <span><i class="fa-solid fa-bookmark" style="color:#0284c7;"></i> Tambah Bonus Bookmark (Pembatas Buku)</span>
+                            <input type="checkbox" id="fBmEnabled">
+                        </label>
+                        <div class="pub-addon-body pub-hidden" id="bodyAddonBookmark">
+                            <div class="pub-form-grid-2">
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="fBmLabel">Label Bonus</label>
+                                    <input type="text" id="fBmLabel" class="pub-input" value="bookmark" placeholder="bookmark">
+                                </div>
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="fBmFile">Foto Bookmark</label>
+                                    <input type="file" id="fBmFile" accept="image/*" class="pub-input" style="padding:6px;">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Ganci -->
+                    <div class="pub-addon-box" id="boxAddonGanci">
+                        <label class="pub-addon-head">
+                            <span><i class="fa-solid fa-circle-dot" style="color:#d97706;"></i> Tambah Bonus Ganci (Gantungan Kunci Bulat)</span>
+                            <input type="checkbox" id="fGcEnabled">
+                        </label>
+                        <div class="pub-addon-body pub-hidden" id="bodyAddonGanci">
+                            <div class="pub-form-grid-2">
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="fGcLabel">Label Bonus</label>
+                                    <input type="text" id="fGcLabel" class="pub-input" value="ganci" placeholder="ganci">
+                                </div>
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="fGcFile">Foto Ganci</label>
+                                    <input type="file" id="fGcFile" accept="image/*" class="pub-input" style="padding:6px;">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Extra -->
+                    <div class="pub-addon-box" id="boxAddonExtra">
+                        <label class="pub-addon-head">
+                            <span><i class="fa-solid fa-gift" style="color:#7c3aed;"></i> Tambah Add-on Lainnya (Stiker / Postcard / Custom)</span>
+                            <input type="checkbox" id="fExEnabled">
+                        </label>
+                        <div class="pub-addon-body pub-hidden" id="bodyAddonExtra">
+                            <div class="pub-form-grid-2">
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="fExLabel">Nama Bonus</label>
+                                    <input type="text" id="fExLabel" class="pub-input" value="stiker" placeholder="stiker / postcard">
+                                </div>
+                                <div class="pub-field" style="margin-bottom:0;">
+                                    <label class="pub-label" for="fExFile">Foto Add-on</label>
+                                    <input type="file" id="fExFile" accept="image/*" class="pub-input" style="padding:6px;">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 3: LEGALITAS & MARKETPLACE -->
+                <div class="modal-pane pub-hidden" data-mpane="legal">
+                    <div class="pub-check-grid" style="margin-bottom:12px;">
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sTerbit"> Sudah Diterbitkan Resmi
+                            </label>
+                        </div>
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sPoster"> Poster Promosi Sudah Dibuat
+                            </label>
+                        </div>
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sShopee"> Sudah Tersedia di Shopee
+                            </label>
+                        </div>
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sTokped"> Sudah Tersedia di Tokopedia
+                            </label>
+                        </div>
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sQrcbn"> Sudah Ber-QRCBN / ISBN
+                            </label>
+                        </div>
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sHakCipta"> Sudah Punya Surat Hak Cipta
+                            </label>
+                        </div>
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sMou"> MOU Penerbitan Selesai
+                            </label>
+                        </div>
+                        <div class="pub-check-card">
+                            <label class="pub-check-main">
+                                <input type="checkbox" id="sLisensi"> Lisensi Eksklusif Selesai
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="fQrcbn">Nomor QRCBN / CASBN</label>
+                            <input type="text" id="fQrcbn" class="pub-input" placeholder="62-XXX-XXXX-XXX">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fIsbn">Nomor ISBN (jika ada)</label>
+                            <input type="text" id="fIsbn" class="pub-input" placeholder="978-623-XXX-XXX-X">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="fMou">Nomor MOU Penerbitan</label>
+                            <input type="text" id="fMou" class="pub-input" placeholder="MOU/CA/2026/...">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fLisensi">Nomor Surat Lisensi</label>
+                            <input type="text" id="fLisensi" class="pub-input" placeholder="LIS/CA/2026/...">
+                        </div>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="fHakCipta">Nomor / Keterangan Surat Hak Cipta</label>
+                        <input type="text" id="fHakCipta" class="pub-input" placeholder="EC002026XXXXX / Dalam arsip">
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="fLinkShopee">Link Produk Shopee</label>
+                        <input type="url" id="fLinkShopee" class="pub-input" placeholder="https://shopee.co.id/...">
+                    </div>
+                </div>
+
+                <!-- TAB 4: SERTIFIKAT & PENJUALAN -->
+                <div class="modal-pane pub-hidden" data-mpane="cert">
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="sCertPenulis">Status Sertifikat Penulis</label>
+                            <select id="sCertPenulis" class="pub-select">
+                                <option value="belum">Belum Dibuat</option>
+                                <option value="dibuat">Sudah Dibuat (Belum Diterima)</option>
+                                <option value="diterima">Sudah Diterima Penulis</option>
+                            </select>
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="sCertBuku">Status Sertifikat Buku</label>
+                            <select id="sCertBuku" class="pub-select">
+                                <option value="belum">Belum Dibuat</option>
+                                <option value="dibuat">Sudah Dibuat (Belum Diterima)</option>
+                                <option value="diterima">Sudah Diterima Penulis</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="fTerjual">Jumlah Eksemplar Terjual</label>
+                            <input type="number" id="fTerjual" class="pub-input" min="0" value="0">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="fWa">Nomor WA Pemesanan</label>
+                            <input type="text" id="fWa" class="pub-input" placeholder="0896-8530-9651">
+                        </div>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="fCatatan">Catatan Internal Redaksi</label>
+                        <textarea id="fCatatan" class="pub-textarea" rows="3" placeholder="Catatan pengiriman bukti cetak, alamat penulis, atau progres legalitas..."></textarea>
+                    </div>
+                </div>
+
+                <hr class="pub-divider">
+                <div style="display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+                    <button type="button" class="pub-btn pub-btn-outline" id="btnCancelModal">Batal</button>
+                    <button type="submit" class="pub-btn pub-btn-primary" id="btnSaveBook">
+                        <i class="fa-solid fa-floppy-disk"></i> Simpan ke Katalog Penerbitan
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script type="module">
+        import { auth, db } from '/js/firebase-config.js';
+        import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+        import { doc, getDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import {
+            PUBLISHING_PALETTES,
+            DEFAULT_ORDER_WA,
+            escHtml,
+            formatRp,
+            formatIndoMonthYear,
+            generateCatalogCode,
+            compressImageFile,
+            extractPaletteFromImage,
+            loadPublishingCatalog,
+            saveCatalogBook,
+            patchCatalogBook,
+            deleteCatalogBook,
+            importLegacyPublishingSources
+        } from '/js/penerbitan-core.js';
+
+        function isAdminEmail(email) {
+            const e = String(email || '').trim().toLowerCase();
+            if (!e) return false;
+            if (e === 'admin@ac.id') return true;
+            const at = e.indexOf('@');
+            if (at < 1) return false;
+            const local = e.slice(0, at);
+            const domain = e.slice(at + 1);
+            if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+            return local === 'admin' || /^admin([._+-]|\d|$)/.test(local) || /(^|[._+-])admin(\d*)$/.test(local) || local === 'superadmin';
+        }
+
+        async function checkAdminUser(user) {
+            if (!user) return null;
+            if (isAdminEmail(user.email)) return { name: 'Super Administrator', email: user.email };
+            try {
+                const snap = await getDoc(doc(db, 'users', user.uid));
+                const d = snap.exists() ? (snap.data() || {}) : {};
+                if (d.role === 'admin') return { name: d.name || 'Admin Redaksi', email: user.email };
+            } catch (_) {}
+            return null;
+        }
+
+        let catalog = [];
+        let draftCover = '';
+        let draftBmImg = '';
+        let draftGcImg = '';
+        let draftExImg = '';
+        let selectedPaletteId = PUBLISHING_PALETTES[0].id;
+        let customPaletteObj = null;
+
+        const elGrid = document.getElementById('booksGrid');
+        const elEmpty = document.getElementById('booksEmpty');
+        const elModal = document.getElementById('bookModal');
+
+        function renderModalPalettes() {
+            const container = document.getElementById('modalPaletteGrid');
+            container.innerHTML = PUBLISHING_PALETTES.map(p => `
+                <button type="button" class="pub-palette-btn ${selectedPaletteId === p.id ? 'active' : ''}" data-pal="${p.id}">
+                    <div class="pub-swatch-bar">
+                        <span style="background:${p.bg};"></span>
+                        <span style="background:${p.accent1};"></span>
+                        <span style="background:${p.accent2};"></span>
+                        <span style="background:${p.ribbonBg};"></span>
+                    </div>
+                    <div class="pub-palette-name">${escHtml(p.name)}</div>
+                </button>
+            `).join('');
+            container.querySelectorAll('.pub-palette-btn').forEach(btn => {
+                btn.onclick = () => {
+                    selectedPaletteId = btn.dataset.pal;
+                    customPaletteObj = null;
+                    renderModalPalettes();
+                    updatePaletteInfo();
+                };
+            });
+            updatePaletteInfo();
+        }
+
+        function updatePaletteInfo() {
+            const info = document.getElementById('modalPaletteInfo');
+            if (customPaletteObj) {
+                info.textContent = `Palet aktif: ${customPaletteObj.name} (${customPaletteObj.ribbonBg})`;
+            } else {
+                const p = PUBLISHING_PALETTES.find(x => x.id === selectedPaletteId) || PUBLISHING_PALETTES[0];
+                info.textContent = `Palet aktif: ${p.name}`;
+            }
+        }
+
+        function switchModalTab(tabKey) {
+            document.querySelectorAll('[data-mtab]').forEach(b => b.classList.toggle('active', b.dataset.mtab === tabKey));
+            document.querySelectorAll('[data-mpane]').forEach(p => p.classList.toggle('pub-hidden', p.dataset.mpane !== tabKey));
+        }
+
+        function syncAddonUI() {
+            const pairs = [
+                ['fBmEnabled', 'boxAddonBookmark', 'bodyAddonBookmark'],
+                ['fGcEnabled', 'boxAddonGanci', 'bodyAddonGanci'],
+                ['fExEnabled', 'boxAddonExtra', 'bodyAddonExtra']
+            ];
+            for (const [chkId, boxId, bodyId] of pairs) {
+                const on = document.getElementById(chkId).checked;
+                document.getElementById(boxId).classList.toggle('active', on);
+                document.getElementById(bodyId).classList.toggle('pub-hidden', !on);
+            }
+        }
+
+        function certLabel(state) {
+            if (state === 'diterima') return { text: 'Diterima', cls: 'is-yes', icon: 'fa-circle-check' };
+            if (state === 'dibuat') return { text: 'Dibuat', cls: 'is-warn', icon: 'fa-clock' };
+            return { text: 'Belum', cls: 'is-no', icon: 'fa-circle-minus' };
+        }
+
+        function updateKpis() {
+            const total = catalog.length;
+            const terbit = catalog.filter(b => b.status?.sudahTerbit).length;
+            const terjual = catalog.reduce((sum, b) => sum + (Number(b.terjual) || 0), 0);
+            const shopee = catalog.filter(b => b.status?.sudahShopee).length;
+            const tokped = catalog.filter(b => b.status?.sudahTokopedia).length;
+            const qrcbn = catalog.filter(b => b.status?.sudahQrcbn || b.qrcbn || b.isbn).length;
+            const hc = catalog.filter(b => b.status?.sudahHakCipta || b.nomorHakCipta).length;
+            const mou = catalog.filter(b => b.status?.sudahMou || b.status?.sudahLisensi || b.nomorMou || b.nomorLisensi).length;
+            const certDone = catalog.filter(b => b.status?.sertifikatPenulis === 'diterima' && b.status?.sertifikatBuku === 'diterima').length;
+
+            document.getElementById('kpiTotal').textContent = total;
+            document.getElementById('kpiTerbit').textContent = terbit;
+            document.getElementById('kpiTerjualSub').textContent = `${terjual.toLocaleString('id-ID')} eks. terjual`;
+            document.getElementById('kpiShopee').textContent = shopee;
+            document.getElementById('kpiTokpedSub').textContent = `${tokped} di Tokopedia`;
+            document.getElementById('kpiQrcbn').textContent = qrcbn;
+            document.getElementById('kpiHakCipta').textContent = hc;
+            document.getElementById('kpiMouSub').textContent = `${mou} MOU / Lisensi`;
+            document.getElementById('kpiCertDone').textContent = certDone;
+        }
+
+        function getFilteredCatalog() {
+            const q = document.getElementById('searchInput').value.trim().toLowerCase();
+            const f = document.getElementById('filterSelect').value;
+
+            return catalog.filter(b => {
+                if (q) {
+                    const hay = `${b.kodeKatalog || ''} ${b.judul || ''} ${b.penulis || ''} ${b.igPenulis || ''} ${b.jenis || ''} ${b.qrcbn || ''} ${b.isbn || ''}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                const st = b.status || {};
+                if (f === 'terbit') return Boolean(st.sudahTerbit);
+                if (f === 'draft') return !st.sudahTerbit;
+                if (f === 'shopee') return Boolean(st.sudahShopee);
+                if (f === 'no-shopee') return !st.sudahShopee;
+                if (f === 'qrcbn') return Boolean(st.sudahQrcbn || b.qrcbn || b.isbn);
+                if (f === 'hakcipta') return Boolean(st.sudahHakCipta || b.nomorHakCipta);
+                if (f === 'cert-pending') return st.sertifikatPenulis !== 'diterima' || st.sertifikatBuku !== 'diterima';
+                return true;
+            });
+        }
+
+        function renderCatalog() {
+            updateKpis();
+            const list = getFilteredCatalog();
+            if (!list.length) {
+                elGrid.innerHTML = '';
+                elEmpty.classList.remove('pub-hidden');
+                return;
+            }
+            elEmpty.classList.add('pub-hidden');
+
+            elGrid.innerHTML = list.map(b => {
+                const st = b.status || {};
+                const cp = certLabel(st.sertifikatPenulis);
+                const cb = certLabel(st.sertifikatBuku);
+                const activeAddons = [];
+                if (b.addons?.bookmark?.enabled) activeAddons.push(b.addons.bookmark.label || 'Bookmark');
+                if (b.addons?.ganci?.enabled) activeAddons.push(b.addons.ganci.label || 'Ganci');
+                if (b.addons?.extra?.enabled) activeAddons.push(b.addons.extra.label || 'Bonus');
+
+                const coverHtml = b.coverBase64
+                    ? `<img class="pub-book-cover" src="${b.coverBase64}" alt="Cover ${escHtml(b.judul)}">`
+                    : `<div class="pub-book-cover-empty"><i class="fa-regular fa-image" style="font-size:1.3rem; margin-bottom:4px;"></i>Belum ada cover</div>`;
+
+                const shopeeChip = st.sudahShopee
+                    ? (b.linkShopee
+                        ? `<a href="${escHtml(b.linkShopee)}" target="_blank" rel="noopener" class="pub-chip is-yes" style="text-decoration:none;"><i class="fa-solid fa-bag-shopping"></i> Shopee <i class="fa-solid fa-up-right-from-square" style="font-size:0.6rem;"></i></a>`
+                        : `<span class="pub-chip is-yes"><i class="fa-solid fa-bag-shopping"></i> Shopee</span>`)
+                    : `<span class="pub-chip is-no"><i class="fa-solid fa-bag-shopping"></i> Belum Shopee</span>`;
+
+                return `
+                <article class="pub-book-card">
+                    <div class="pub-book-top">
+                        ${coverHtml}
+                        <div class="pub-book-info">
+                            <span class="pub-book-code">${escHtml(b.kodeKatalog || 'PB-DRAFT')}</span>
+                            <h3 class="pub-book-title">${escHtml(b.judul || 'Tanpa Judul')}</h3>
+                            <div class="pub-book-author">${escHtml(b.penulis || '-')}${b.igPenulis ? ` <span style="color:#0284c7;">@${escHtml(String(b.igPenulis).replace(/^@+/, ''))}</span>` : ''}</div>
+                            <div class="pub-book-meta">
+                                <b>${formatRp(b.harga)}</b> &bull; ${escHtml(b.jenis || 'Buku')} &bull; ${escHtml(b.halaman || '-')} hlm (${escHtml(b.ukuran || '14x20 cm')})<br>
+                                Terbit: ${escHtml(b.bulanTerbit || '-')} &bull; Terjual: <b>${Number(b.terjual) || 0} eks.</b>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pub-chips-wrap">
+                        <span class="pub-chip ${st.sudahTerbit ? 'is-yes' : 'is-warn'}">
+                            <i class="fa-solid ${st.sudahTerbit ? 'fa-circle-check' : 'fa-pen-ruler'}"></i> ${st.sudahTerbit ? 'Sudah Terbit' : 'Draft / Proses'}
+                        </span>
+                        ${shopeeChip}
+                        <span class="pub-chip ${st.sudahTokopedia ? 'is-yes' : 'is-no'}"><i class="fa-solid fa-store"></i> ${st.sudahTokopedia ? 'Tokopedia' : 'Blm Tokped'}</span>
+                        <span class="pub-chip ${(st.sudahQrcbn || b.qrcbn || b.isbn) ? 'is-info' : 'is-no'}"><i class="fa-solid fa-barcode"></i> ${(b.qrcbn || b.isbn) ? 'QRCBN/ISBN' : (st.sudahQrcbn ? 'QRCBN OK' : 'Blm QRCBN')}</span>
+                        <span class="pub-chip ${(st.sudahHakCipta || b.nomorHakCipta) ? 'is-yes' : 'is-no'}"><i class="fa-solid fa-shield-halved"></i> ${(st.sudahHakCipta || b.nomorHakCipta) ? 'Hak Cipta' : 'Blm HKI'}</span>
+                        <span class="pub-chip ${(st.sudahMou || b.nomorMou) ? 'is-yes' : 'is-no'}"><i class="fa-solid fa-file-signature"></i> MOU</span>
+                        <span class="pub-chip ${(st.sudahLisensi || b.nomorLisensi) ? 'is-yes' : 'is-no'}"><i class="fa-solid fa-file-contract"></i> Lisensi</span>
+                        <span class="pub-chip ${cp.cls}"><i class="fa-solid ${cp.icon}"></i> Sert. Penulis: ${cp.text}</span>
+                        <span class="pub-chip ${cb.cls}"><i class="fa-solid ${cb.icon}"></i> Sert. Buku: ${cb.text}</span>
+                        ${activeAddons.map(a => `<span class="pub-chip is-addon"><i class="fa-solid fa-gift"></i> +${escHtml(a)}</span>`).join('')}
+                    </div>
+
+                    <div class="pub-book-actions">
+                        <a href="/admin/poster-penerbitan.html?bookId=${encodeURIComponent(b.id)}" class="pub-btn pub-btn-primary pub-btn-sm">
+                            <i class="fa-solid fa-images"></i> Buat Poster
+                        </a>
+                        <a href="/admin/sertifikat-penerbitan.html?bookId=${encodeURIComponent(b.id)}" class="pub-btn pub-btn-gold pub-btn-sm">
+                            <i class="fa-solid fa-award"></i> Buat Sertifikat
+                        </a>
+                        <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" data-act="sold" data-id="${b.id}" title="Tambah +1 penjualan">
+                            <i class="fa-solid fa-plus"></i> 1 Terjual
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" data-act="edit" data-id="${b.id}">
+                            <i class="fa-solid fa-pen-to-square"></i> Edit &amp; Checklist
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-danger pub-btn-sm" data-act="delete" data-id="${b.id}" title="Hapus buku">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </div>
+                </article>`;
+            }).join('');
+
+            elGrid.querySelectorAll('[data-act]').forEach(btn => {
+                const id = btn.dataset.id;
+                const act = btn.dataset.act;
+                btn.onclick = () => {
+                    const book = catalog.find(x => x.id === id);
+                    if (!book) return;
+                    if (act === 'edit') openModal(book);
+                    if (act === 'sold') incrementSold(book);
+                    if (act === 'delete') confirmDeleteBook(book);
+                };
+            });
+        }
+
+        function openModal(book = null) {
+            document.getElementById('bookForm').reset();
+            switchModalTab('info');
+
+            draftCover = book?.coverBase64 || '';
+            draftBmImg = book?.addons?.bookmark?.image || '';
+            draftGcImg = book?.addons?.ganci?.image || '';
+            draftExImg = book?.addons?.extra?.image || '';
+            selectedPaletteId = book?.paletteId || PUBLISHING_PALETTES[0].id;
+            customPaletteObj = book?.customPalette || null;
+
+            document.getElementById('fBookId').value = book?.id || '';
+            document.getElementById('modalTitle').innerHTML = book
+                ? `<i class="fa-solid fa-pen-to-square"></i> Edit Buku &amp; Checklist Legalitas`
+                : `<i class="fa-solid fa-book-medical"></i> Tambah Naskah / Buku Penerbitan`;
+
+            document.getElementById('fKode').value = book?.kodeKatalog || generateCatalogCode();
+            document.getElementById('fBulanTerbit').value = book?.bulanTerbit || formatIndoMonthYear();
+            document.getElementById('fJudul').value = book?.judul || '';
+            document.getElementById('fPenulis').value = book?.penulis || '';
+            document.getElementById('fIg').value = book?.igPenulis || '';
+            document.getElementById('fJenis').value = book?.jenis || 'Novel';
+            document.getElementById('fHalaman').value = book?.halaman || '';
+            document.getElementById('fUkuran').value = book?.ukuran || '14x20 cm';
+            document.getElementById('fJenisCover').value = book?.jenisCover || 'softcover';
+            document.getElementById('fJenisIsi').value = book?.jenisIsi || 'hitam putih';
+            document.getElementById('fHarga').value = book?.harga ?? '';
+            document.getElementById('fBlurb').value = book?.blurb || '';
+            document.getElementById('fHashtags').value = book?.hashtags || '';
+
+            document.getElementById('fCoverPreview').src = draftCover || '/img/icon-192x192.png';
+            document.getElementById('fCoverStatus').textContent = draftCover ? 'Cover tersimpan & siap digunakan di Poster/Sertifikat.' : 'Belum ada cover. Klik kotak ini untuk mengunggah.';
+
+            document.getElementById('fBmEnabled').checked = Boolean(book?.addons?.bookmark?.enabled);
+            document.getElementById('fBmLabel').value = book?.addons?.bookmark?.label || 'bookmark';
+            document.getElementById('fGcEnabled').checked = Boolean(book?.addons?.ganci?.enabled);
+            document.getElementById('fGcLabel').value = book?.addons?.ganci?.label || 'ganci';
+            document.getElementById('fExEnabled').checked = Boolean(book?.addons?.extra?.enabled);
+            document.getElementById('fExLabel').value = book?.addons?.extra?.label || 'stiker';
+            syncAddonUI();
+
+            const st = book?.status || {};
+            document.getElementById('sTerbit').checked = Boolean(st.sudahTerbit);
+            document.getElementById('sPoster').checked = Boolean(st.posterDibuat);
+            document.getElementById('sShopee').checked = Boolean(st.sudahShopee);
+            document.getElementById('sTokped').checked = Boolean(st.sudahTokopedia);
+            document.getElementById('sQrcbn').checked = Boolean(st.sudahQrcbn);
+            document.getElementById('sHakCipta').checked = Boolean(st.sudahHakCipta);
+            document.getElementById('sMou').checked = Boolean(st.sudahMou);
+            document.getElementById('sLisensi').checked = Boolean(st.sudahLisensi);
+
+            document.getElementById('fQrcbn').value = book?.qrcbn || '';
+            document.getElementById('fIsbn').value = book?.isbn || '';
+            document.getElementById('fMou').value = book?.nomorMou || '';
+            document.getElementById('fLisensi').value = book?.nomorLisensi || '';
+            document.getElementById('fHakCipta').value = book?.nomorHakCipta || '';
+            document.getElementById('fLinkShopee').value = book?.linkShopee || '';
+
+            document.getElementById('sCertPenulis').value = st.sertifikatPenulis || 'belum';
+            document.getElementById('sCertBuku').value = st.sertifikatBuku || 'belum';
+            document.getElementById('fTerjual').value = Number(book?.terjual) || 0;
+            document.getElementById('fWa').value = book?.waPemesanan || DEFAULT_ORDER_WA;
+            document.getElementById('fCatatan').value = book?.catatan || '';
+
+            renderModalPalettes();
+            elModal.classList.add('open');
+        }
+
+        function closeModal() {
+            elModal.classList.remove('open');
+        }
+
+        async function loadData() {
+            elGrid.innerHTML = `<div class="pub-empty" style="grid-column:1/-1;"><i class="fa-solid fa-spinner fa-spin"></i><p>Memuat katalog penerbitan...</p></div>`;
+            elEmpty.classList.add('pub-hidden');
+            try {
+                catalog = await loadPublishingCatalog();
+                renderCatalog();
+            } catch (err) {
+                console.error(err);
+                elGrid.innerHTML = `<div class="pub-empty" style="grid-column:1/-1; color:#dc2626;"><i class="fa-solid fa-triangle-exclamation"></i><p>Gagal memuat katalog penerbitan: ${escHtml(err.message)}</p></div>`;
+            }
+        }
+
+        async function incrementSold(book) {
+            const next = (Number(book.terjual) || 0) + 1;
+            try {
+                await patchCatalogBook(book.id, { terjual: next });
+                book.terjual = next;
+                renderCatalog();
+                Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: `${book.judul}: terjual ${next} eks.`, showConfirmButton: false, timer: 1600 });
+            } catch (err) {
+                Swal.fire('Gagal', err.message, 'error');
+            }
+        }
+
+        async function confirmDeleteBook(book) {
+            const res = await Swal.fire({
+                title: 'Hapus Buku dari Katalog?',
+                html: `Buku <b>${escHtml(book.judul)}</b> akan dihapus dari katalog penerbitan. Arsip poster &amp; sertifikat tetap aman tersimpan.`,
+                icon: 'warning',
+                showCancelButton: true,
+                confirmButtonText: 'Ya, Hapus',
+                cancelButtonText: 'Batal',
+                confirmButtonColor: '#dc2626'
+            });
+            if (!res.isConfirmed) return;
+            try {
+                await deleteCatalogBook(book.id);
+                catalog = catalog.filter(x => x.id !== book.id);
+                renderCatalog();
+                Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Buku dihapus dari katalog', showConfirmButton: false, timer: 1800 });
+            } catch (err) {
+                Swal.fire('Gagal', err.message, 'error');
+            }
+        }
+
+        async function handleImportLegacy() {
+            const btn = document.getElementById('btnImportLegacy');
+            btn.disabled = true;
+            Swal.fire({ title: 'Mengimpor Data Lama...', text: 'Membaca koleksi CASBN, Pustaka Terbit, dan Royalti tanpa duplikasi.', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+            try {
+                const count = await importLegacyPublishingSources();
+                await loadData();
+                Swal.fire('Selesai!', count > 0 ? `Berhasil mengimpor ${count} judul buku baru ke Pusat Katalog.` : 'Semua data lama sudah ada di katalog (tidak ada duplikat baru).', 'success');
+            } catch (err) {
+                Swal.fire('Gagal Impor', err.message, 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function exportCsv() {
+            const list = getFilteredCatalog();
+            if (!list.length) return Swal.fire('Kosong', 'Tidak ada data untuk diekspor.', 'info');
+            const headers = ['Kode', 'Judul', 'Penulis', 'IG', 'Jenis', 'Halaman', 'Ukuran', 'Harga', 'Terbit', 'QRCBN', 'ISBN', 'Terjual', 'Sudah Terbit', 'Shopee', 'Tokopedia', 'Hak Cipta', 'MOU', 'Lisensi', 'Sertifikat Penulis', 'Sertifikat Buku', 'Link Shopee'];
+            const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+            const rows = list.map(b => {
+                const st = b.status || {};
+                return [
+                    b.kodeKatalog, b.judul, b.penulis, b.igPenulis, b.jenis, b.halaman, b.ukuran,
+                    b.harga, b.bulanTerbit, b.qrcbn, b.isbn, b.terjual || 0,
+                    st.sudahTerbit ? 'Ya' : 'Tidak',
+                    st.sudahShopee ? 'Ya' : 'Tidak',
+                    st.sudahTokopedia ? 'Ya' : 'Tidak',
+                    (st.sudahHakCipta || b.nomorHakCipta) ? 'Ya' : 'Tidak',
+                    (st.sudahMou || b.nomorMou) ? 'Ya' : 'Tidak',
+                    (st.sudahLisensi || b.nomorLisensi) ? 'Ya' : 'Tidak',
+                    st.sertifikatPenulis || 'belum',
+                    st.sertifikatBuku || 'belum',
+                    b.linkShopee || ''
+                ].map(q).join(',');
+            });
+            const blob = new Blob(['\uFEFF' + [headers.map(q).join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `katalog_penerbitan_${new Date().toISOString().slice(0, 10)}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+        }
+
+        // EVENTS
+        document.querySelectorAll('[data-mtab]').forEach(btn => {
+            btn.onclick = () => switchModalTab(btn.dataset.mtab);
+        });
+        ['fBmEnabled', 'fGcEnabled', 'fExEnabled'].forEach(id => {
+            document.getElementById(id).onchange = syncAddonUI;
+        });
+        document.getElementById('btnAddBookHero').onclick = () => openModal(null);
+        document.getElementById('btnAddBookEmpty').onclick = () => openModal(null);
+        document.getElementById('btnCloseModal').onclick = closeModal;
+        document.getElementById('btnCancelModal').onclick = closeModal;
+        elModal.onclick = (e) => { if (e.target === elModal) closeModal(); };
+        document.getElementById('btnImportLegacy').onclick = handleImportLegacy;
+        document.getElementById('btnImportEmpty').onclick = handleImportLegacy;
+        document.getElementById('btnExportCsv').onclick = exportCsv;
+        document.getElementById('btnRefresh').onclick = loadData;
+        document.getElementById('searchInput').oninput = renderCatalog;
+        document.getElementById('filterSelect').onchange = renderCatalog;
+
+        document.getElementById('fCoverFile').onchange = async (e) => {
+            const file = e.target.files?.[0];
+            if (!file) return;
+            try {
+                draftCover = await compressImageFile(file, 720, 0.84, 210000);
+                document.getElementById('fCoverPreview').src = draftCover;
+                document.getElementById('fCoverStatus').textContent = 'Cover berhasil diunggah & dikompresi.';
+            } catch (err) {
+                Swal.fire('Error Cover', err.message, 'error');
+            }
+        };
+        document.getElementById('btnClearCover').onclick = () => {
+            draftCover = '';
+            document.getElementById('fCoverFile').value = '';
+            document.getElementById('fCoverPreview').src = '/img/icon-192x192.png';
+            document.getElementById('fCoverStatus').textContent = 'Cover dihapus.';
+        };
+        document.getElementById('btnAutoPaletteModal').onclick = async () => {
+            if (!draftCover) return Swal.fire('Upload Cover Dulu', 'Silakan unggah foto cover buku terlebih dahulu.', 'info');
+            customPaletteObj = await extractPaletteFromImage(draftCover);
+            selectedPaletteId = 'auto-cover';
+            renderModalPalettes();
+            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Palet warna diambil dari cover!', showConfirmButton: false, timer: 1600 });
+        };
+
+        document.getElementById('fBmFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f) draftBmImg = await compressImageFile(f, 480, 0.82, 130000).catch(() => draftBmImg);
+        };
+        document.getElementById('fGcFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f) draftGcImg = await compressImageFile(f, 420, 0.82, 110000).catch(() => draftGcImg);
+        };
+        document.getElementById('fExFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f) draftExImg = await compressImageFile(f, 480, 0.82, 130000).catch(() => draftExImg);
+        };
+
+        document.getElementById('bookForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const btn = document.getElementById('btnSaveBook');
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Menyimpan...';
+            try {
+                const existingId = document.getElementById('fBookId').value.trim() || null;
+                const payload = {
+                    kodeKatalog: document.getElementById('fKode').value.trim() || generateCatalogCode(),
+                    judul: document.getElementById('fJudul').value.trim(),
+                    penulis: document.getElementById('fPenulis').value.trim(),
+                    igPenulis: document.getElementById('fIg').value.trim().replace(/^@+/, ''),
+                    jenis: document.getElementById('fJenis').value.trim() || 'Novel',
+                    halaman: document.getElementById('fHalaman').value.trim(),
+                    ukuran: document.getElementById('fUkuran').value.trim() || '14x20 cm',
+                    jenisCover: document.getElementById('fJenisCover').value,
+                    jenisIsi: document.getElementById('fJenisIsi').value,
+                    harga: Math.max(0, Math.round(Number(document.getElementById('fHarga').value) || 0)),
+                    bulanTerbit: document.getElementById('fBulanTerbit').value.trim() || formatIndoMonthYear(),
+                    blurb: document.getElementById('fBlurb').value.trim(),
+                    hashtags: document.getElementById('fHashtags').value.trim(),
+                    coverBase64: draftCover,
+                    paletteId: selectedPaletteId,
+                    customPalette: customPaletteObj,
+                    addons: {
+                        bookmark: { enabled: document.getElementById('fBmEnabled').checked, label: document.getElementById('fBmLabel').value.trim() || 'bookmark', image: draftBmImg },
+                        ganci: { enabled: document.getElementById('fGcEnabled').checked, label: document.getElementById('fGcLabel').value.trim() || 'ganci', image: draftGcImg },
+                        extra: { enabled: document.getElementById('fExEnabled').checked, label: document.getElementById('fExLabel').value.trim() || 'stiker', image: draftExImg }
+                    },
+                    qrcbn: document.getElementById('fQrcbn').value.trim(),
+                    isbn: document.getElementById('fIsbn').value.trim(),
+                    nomorMou: document.getElementById('fMou').value.trim(),
+                    nomorLisensi: document.getElementById('fLisensi').value.trim(),
+                    nomorHakCipta: document.getElementById('fHakCipta').value.trim(),
+                    linkShopee: document.getElementById('fLinkShopee').value.trim(),
+                    terjual: Math.max(0, Math.round(Number(document.getElementById('fTerjual').value) || 0)),
+                    waPemesanan: document.getElementById('fWa').value.trim() || DEFAULT_ORDER_WA,
+                    catatan: document.getElementById('fCatatan').value.trim(),
+                    status: {
+                        sudahTerbit: document.getElementById('sTerbit').checked,
+                        posterDibuat: document.getElementById('sPoster').checked,
+                        sudahShopee: document.getElementById('sShopee').checked,
+                        sudahTokopedia: document.getElementById('sTokped').checked,
+                        sudahQrcbn: document.getElementById('sQrcbn').checked || Boolean(document.getElementById('fQrcbn').value.trim() || document.getElementById('fIsbn').value.trim()),
+                        sudahHakCipta: document.getElementById('sHakCipta').checked || Boolean(document.getElementById('fHakCipta').value.trim()),
+                        sudahMou: document.getElementById('sMou').checked || Boolean(document.getElementById('fMou').value.trim()),
+                        sudahLisensi: document.getElementById('sLisensi').checked || Boolean(document.getElementById('fLisensi').value.trim()),
+                        sertifikatPenulis: document.getElementById('sCertPenulis').value,
+                        sertifikatBuku: document.getElementById('sCertBuku').value
+                    }
+                };
+                await saveCatalogBook(payload, existingId);
+                closeModal();
+                await loadData();
+                Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Data buku tersimpan!', showConfirmButton: false, timer: 1800 });
+            } catch (err) {
+                console.error(err);
+                Swal.fire('Gagal Menyimpan', err.message, 'error');
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Simpan ke Katalog Penerbitan';
+            }
+        };
+
+        // AUTH BOOT
+        onAuthStateChanged(auth, async (user) => {
+            const admin = await checkAdminUser(user);
+            if (!admin) {
+                window.location.replace('/login.html');
+                return;
+            }
+            document.getElementById('adminIdentitySub').textContent = `${admin.name} (${admin.email})`;
+            loadData();
+        });
+    </script>
+</body>
+</html>

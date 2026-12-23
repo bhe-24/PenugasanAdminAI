@@ -43,7 +43,7 @@
         </div>
         <div class="center"><span class="status-pill"><i class="fa-solid fa-circle-check"></i> Dokumen Sah &amp; Ditandatangani Elektronik</span></div>
 
-        <table class="info-table">
+        <table class="info-table" id="mou-table">
             <tr><td>Nomor Surat</td><td id="v-nomor"></td></tr>
             <tr><td>Judul Naskah</td><td id="v-judul"></td></tr>
             <tr><td>Nama Penulis</td><td id="v-penulis"></td></tr>
@@ -51,8 +51,19 @@
             <tr><td>Tanggal Kesepakatan</td><td id="v-tanggal"></td></tr>
         </table>
 
+        <table class="info-table" id="cert-table" style="display:none;">
+            <tr><td>Nomor Sertifikat</td><td id="c-nomor"></td></tr>
+            <tr><td>Kategori &amp; Gaya</td><td id="c-kategori"></td></tr>
+            <tr><td>Judul Karya / Buku</td><td id="c-judul"></td></tr>
+            <tr><td>Nama Penulis</td><td id="c-penulis"></td></tr>
+            <tr><td>QRCBN / ISBN</td><td id="c-kode"></td></tr>
+            <tr><td>Tanggal Terbit</td><td id="c-tanggal"></td></tr>
+            <tr><td>Status Legalitas</td><td id="c-legal"></td></tr>
+            <tr><td>Status Penerimaan</td><td id="c-receipt"></td></tr>
+        </table>
+
         <button class="btn-download" id="btn-unduh"><i class="fa-solid fa-download"></i> Unduh Salinan Resmi (PDF)</button>
-        <p class="footer-note">Dokumen ini merupakan salinan yang sah dan telah ditandatangani secara elektronik melalui CASE (Cendekia Aksara Sign Elektronik).</p>
+        <p class="footer-note" id="v-footer-note">Dokumen ini merupakan salinan yang sah dan telah ditandatangani secara elektronik melalui CASE (Cendekia Aksara Sign Elektronik).</p>
     </div>
 
     <div class="card" id="invalid-card" style="display:none;">
@@ -68,6 +79,7 @@
 
         const params = new URLSearchParams(location.search);
         const docId = params.get('id');
+        const certId = params.get('cert');
         const globalAssets = {};
 
         function generateQrDataUrl(text, size = 240) {
@@ -101,7 +113,37 @@
 
         function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
+        async function verifyCertificate(id) {
+            let snap;
+            try { snap = await getDoc(doc(db, 'publishing_certificates', id)); }
+            catch (e) { showInvalid(); return; }
+            if (!snap.exists()) { showInvalid(); return; }
+
+            const data = snap.data() || {};
+            document.getElementById('mou-table').style.display = 'none';
+            document.getElementById('cert-table').style.display = 'table';
+            document.getElementById('btn-unduh').style.display = 'none';
+
+            const catLabel = data.certCategory === 'buku' ? 'Sertifikat Buku' : 'Sertifikat Penulis';
+            const styleLabel = data.certStyle === 'nonformal' ? 'Nonformal (Custom Buku)' : 'Formal (Klasik Resmi)';
+            const codes = [data.qrcbn ? `QRCBN: ${data.qrcbn}` : '', data.isbn ? `ISBN: ${data.isbn}` : ''].filter(Boolean).join(' • ') || '-';
+
+            document.getElementById('c-nomor').textContent = data.nomorSertifikat || '-';
+            document.getElementById('c-kategori').textContent = `${catLabel} — ${styleLabel}`;
+            document.getElementById('c-judul').textContent = data.judul || '-';
+            document.getElementById('c-penulis').textContent = data.penulis || '-';
+            document.getElementById('c-kode').textContent = codes;
+            document.getElementById('c-tanggal').textContent = data.tanggalSertifikat || data.bulanTerbit || '-';
+            document.getElementById('c-legal').textContent = data.statusLegalitas || 'Sah, Terarsip & Dilegalisir Dewan Redaksi';
+            document.getElementById('c-receipt').textContent = data.receiptStatus === 'diterima' ? 'Sudah Diterima Penulis' : 'Telah Diterbitkan Redaksi';
+            document.getElementById('v-footer-note').textContent = 'Sertifikat ini diterbitkan secara resmi oleh PT Cendekia Aksara Edukasi (Penerbit Cendekia Aksara) dan tercatat aktif pada sistem arsip digital CASE.';
+
+            document.getElementById('loader').style.display = 'none';
+            document.getElementById('valid-card').style.display = 'block';
+        }
+
         async function init() {
+            if (certId) { await verifyCertificate(certId); return; }
             if (!docId) { showInvalid(); return; }
             let snap;
             try { snap = await getDoc(doc(db, 'arsip_mou_naskah', docId)); }

@@ -1,0 +1,839 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Studio Poster Terbitan Baru (2-Slide) - Admin Cendekia Aksara</title>
+
+    <link rel="icon" type="image/png" sizes="512x512" href="/img/icon-512x512.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Lora:wght@400;500;600;700&family=Playfair+Display:wght@700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
+    <link rel="stylesheet" href="/css/penerbitan.css">
+
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+</head>
+<body>
+
+    <header class="pub-topbar">
+        <div class="pub-topbar-inner">
+            <a href="/admin/poster-penerbitan.html" class="pub-brand">
+                <img src="/img/icon-512x512.png" alt="Logo Cendekia Aksara">
+                <div>
+                    <div class="pub-brand-title">Studio Poster Terbitan</div>
+                    <div class="pub-brand-sub" id="adminIdentitySub">Memverifikasi akun admin...</div>
+                </div>
+            </a>
+
+            <nav class="pub-nav-strip" aria-label="Navigasi Penerbitan">
+                <a href="/admin/penerbitan.html" class="pub-nav-link">
+                    <i class="fa-solid fa-book"></i> Katalog
+                </a>
+                <a href="/admin/poster-penerbitan.html" class="pub-nav-link active">
+                    <i class="fa-solid fa-images"></i> Studio Poster
+                </a>
+                <a href="/admin/sertifikat-penerbitan.html" class="pub-nav-link">
+                    <i class="fa-solid fa-award"></i> Studio Sertifikat
+                </a>
+                <a href="/admin/index.html?section=penerbitan" class="pub-nav-link is-back">
+                    <i class="fa-solid fa-arrow-left"></i> Dashboard Admin
+                </a>
+            </nav>
+        </div>
+    </header>
+
+    <main class="pub-container">
+        <section class="pub-hero">
+            <div>
+                <h1><i class="fa-solid fa-wand-magic-sparkles" style="color:#d4af37;"></i> Studio Poster Terbitan Baru (2-Slide HD)</h1>
+                <p>Pilih buku dari katalog atau isi manual. <b>1× unggah cover</b> otomatis mengisi <b>3 slot</b> (Slide 1 utama, Slide 1 miring kanan bawah, dan Slide 2 kiri). Aktifkan add-on Bookmark, Ganci, atau Extra hanya saat buku memiliki bonus tersebut.</p>
+            </div>
+            <div class="pub-hero-actions">
+                <button type="button" class="pub-btn pub-btn-gold" id="btnSaveArchiveTop">
+                    <i class="fa-solid fa-box-archive"></i> Simpan ke Arsip
+                </button>
+            </div>
+        </section>
+
+        <div class="pub-tabs" role="tablist">
+            <button type="button" class="pub-tab-btn active" data-ptab="editor">
+                <i class="fa-solid fa-sliders"></i> 1. Editor Poster &amp; Caption
+            </button>
+            <button type="button" class="pub-tab-btn" data-ptab="archive">
+                <i class="fa-solid fa-box-archive"></i> 2. Arsip Poster (<span id="archiveCount">0</span>)
+            </button>
+        </div>
+
+        <!-- TAB 1: EDITOR -->
+        <section id="paneEditor" class="pub-studio-grid">
+            <!-- LEFT CONTROL PANEL -->
+            <div>
+                <div class="pub-card">
+                    <div class="pub-card-title">
+                        <span><i class="fa-solid fa-database"></i> Sumber Data Buku</span>
+                        <a href="/admin/penerbitan.html" class="pub-btn pub-btn-outline pub-btn-sm">+ Buku Baru</a>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="catalogSelect">Tarik dari Katalog Penerbitan</label>
+                        <select id="catalogSelect" class="pub-select">
+                            <option value="">— Mode Manual (Tanpa Link Katalog) —</option>
+                        </select>
+                    </div>
+                    <div class="pub-field" style="margin-bottom:0;">
+                        <label class="pub-label">Cover Buku (1 Upload &rarr; 3 Slot Otomatis)</label>
+                        <label class="pub-upload-box" for="pCoverFile">
+                            <img id="pCoverThumb" class="pub-upload-thumb" src="/img/icon-192x192.png" alt="Thumb Cover">
+                            <div style="flex:1; min-width:0;">
+                                <div style="font-weight:700; color:#003366; font-size:0.82rem;">Unggah Foto Cover Buku</div>
+                                <div style="font-size:0.72rem; color:#64748b;" id="pCoverHint">Otomatis dipasang di 2 slot Slide 1 &amp; 1 slot Slide 2.</div>
+                            </div>
+                            <input type="file" id="pCoverFile" accept="image/*" style="display:none;">
+                        </label>
+                        <div style="display:flex; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnAutoPalette">
+                                <i class="fa-solid fa-eye-dropper"></i> Auto-Sesuaikan Palet dari Cover
+                            </button>
+                            <button type="button" class="pub-btn pub-btn-danger pub-btn-sm" id="btnClearCover">
+                                <i class="fa-solid fa-trash"></i> Reset Cover
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- PALET WARNA -->
+                <div class="pub-card">
+                    <div class="pub-card-title"><span><i class="fa-solid fa-palette"></i> Palet Warna Poster</span></div>
+                    <div class="pub-palette-grid" id="paletteGrid"></div>
+                    <div class="pub-form-grid-2" style="margin-top:10px;">
+                        <div class="pub-field" style="margin-bottom:0;">
+                            <label class="pub-label" for="cBg">Latar Utama</label>
+                            <input type="color" id="cBg" class="pub-input" style="height:36px; padding:3px;">
+                        </div>
+                        <div class="pub-field" style="margin-bottom:0;">
+                            <label class="pub-label" for="cAccent1">Aksen Atas</label>
+                            <input type="color" id="cAccent1" class="pub-input" style="height:36px; padding:3px;">
+                        </div>
+                        <div class="pub-field" style="margin-bottom:0;">
+                            <label class="pub-label" for="cAccent2">Aksen Diagonal</label>
+                            <input type="color" id="cAccent2" class="pub-input" style="height:36px; padding:3px;">
+                        </div>
+                        <div class="pub-field" style="margin-bottom:0;">
+                            <label class="pub-label" for="cRibbon">Pita Logo CA</label>
+                            <input type="color" id="cRibbon" class="pub-input" style="height:36px; padding:3px;">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- INFO BUKU & BLURB -->
+                <div class="pub-card">
+                    <div class="pub-card-title"><span><i class="fa-solid fa-font"></i> Informasi pada Poster &amp; Caption</span></div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="pJudul">Judul Buku</label>
+                            <input type="text" id="pJudul" class="pub-input" value="Judul Buku">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pTagline">Tagline Atas Penulis</label>
+                            <input type="text" id="pTagline" class="pub-input" value="sebuah buku karya">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="pPenulis">Penulis</label>
+                            <input type="text" id="pPenulis" class="pub-input" value="Nama Penulis">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pIg">Instagram Penulis</label>
+                            <input type="text" id="pIg" class="pub-input" placeholder="@penulis">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-3">
+                        <div class="pub-field">
+                            <label class="pub-label" for="pJenis">Jenis / Genre</label>
+                            <input type="text" id="pJenis" class="pub-input" value="dialog puisi">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pHalaman">Halaman</label>
+                            <input type="text" id="pHalaman" class="pub-input" value="69">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pUkuran">Ukuran</label>
+                            <input type="text" id="pUkuran" class="pub-input" value="14x20cm">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-3">
+                        <div class="pub-field">
+                            <label class="pub-label" for="pCoverType">Cover</label>
+                            <input type="text" id="pCoverType" class="pub-input" value="softcover">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pIsiType">Cetak Isi</label>
+                            <input type="text" id="pIsiType" class="pub-input" value="hitam putih">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pHarga">Harga (Rp)</label>
+                            <input type="number" id="pHarga" class="pub-input" value="40500" min="0" step="500">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="pTerbit">Bulan Terbit</label>
+                            <input type="text" id="pTerbit" class="pub-input" placeholder="Desember 2026">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pBonusText">Teks Bonus Kustom (opsional)</label>
+                            <input type="text" id="pBonusText" class="pub-input" placeholder="Otomatis dari add-on aktif">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="pQrcbn">QRCBN / CASBN</label>
+                            <input type="text" id="pQrcbn" class="pub-input" placeholder="opsional">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pIsbn">ISBN</label>
+                            <input type="text" id="pIsbn" class="pub-input" placeholder="opsional">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="pWa">WA Pemesanan</label>
+                            <input type="text" id="pWa" class="pub-input" placeholder="0896-8530-9651">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="pHashtags">Hashtag Tambahan</label>
+                            <input type="text" id="pHashtags" class="pub-input" placeholder="#bukubaru #sastra">
+                        </div>
+                    </div>
+                    <div class="pub-field" style="margin-bottom:0;">
+                        <label class="pub-label" for="pBlurb">Blurb / Sinopsis (Slide 2 &amp; Caption)</label>
+                        <textarea id="pBlurb" class="pub-textarea" rows="4">Cerita ini adalah kisah pilihan yang dikemas dalam gaya tutur lembut dan penuh makna. Mengajarkan bahwa takdir sejati bukan hanya tentang memiliki, tetapi juga tentang kesetiaan, kesabaran, dan kebesaran hati.</textarea>
+                    </div>
+                </div>
+
+                <!-- ADD-ON DINAMIS -->
+                <div class="pub-card">
+                    <div class="pub-card-title"><span><i class="fa-solid fa-gift"></i> Add-on Bonus (Dinamis)</span></div>
+                    <p class="pub-section-sub">Jika dimatikan, ruang mockup add-on tidak akan tampil di Slide 1 sehingga poster tetap bersih.</p>
+
+                    <div class="pub-addon-box" id="boxBm">
+                        <label class="pub-addon-head">
+                            <span><i class="fa-solid fa-bookmark" style="color:#0284c7;"></i> Bookmark (Pembatas Buku)</span>
+                            <input type="checkbox" id="aBmOn">
+                        </label>
+                        <div class="pub-addon-body pub-hidden" id="bodyBm">
+                            <div class="pub-form-grid-2">
+                                <input type="text" id="aBmLabel" class="pub-input" value="bookmark" placeholder="Label bonus">
+                                <input type="file" id="aBmFile" accept="image/*" class="pub-input" style="padding:6px;">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pub-addon-box" id="boxGc">
+                        <label class="pub-addon-head">
+                            <span><i class="fa-solid fa-circle-dot" style="color:#d97706;"></i> Ganci (Gantungan Kunci Bulat)</span>
+                            <input type="checkbox" id="aGcOn">
+                        </label>
+                        <div class="pub-addon-body pub-hidden" id="bodyGc">
+                            <div class="pub-form-grid-2">
+                                <input type="text" id="aGcLabel" class="pub-input" value="ganci" placeholder="Label bonus">
+                                <input type="file" id="aGcFile" accept="image/*" class="pub-input" style="padding:6px;">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pub-addon-box" id="boxEx" style="margin-bottom:0;">
+                        <label class="pub-addon-head">
+                            <span><i class="fa-solid fa-star" style="color:#7c3aed;"></i> Extra (Stiker / Postcard / Custom)</span>
+                            <input type="checkbox" id="aExOn">
+                        </label>
+                        <div class="pub-addon-body pub-hidden" id="bodyEx">
+                            <div class="pub-form-grid-2">
+                                <input type="text" id="aExLabel" class="pub-input" value="stiker" placeholder="Nama bonus">
+                                <input type="file" id="aExFile" accept="image/*" class="pub-input" style="padding:6px;">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RIGHT STICKY PREVIEW PANEL -->
+            <div class="pub-preview-sticky">
+                <div class="pub-card">
+                    <div class="pub-card-title">
+                        <span><i class="fa-solid fa-desktop"></i> Pratinjau Poster HD (1080&times;1350 px)</span>
+                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                            <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" data-view="both">Berdampingan</button>
+                            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" data-view="s1">Slide 1</button>
+                            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" data-view="s2">Slide 2</button>
+                        </div>
+                    </div>
+
+                    <div class="pub-canvas-pair" id="canvasPair">
+                        <div class="pub-canvas-stage" id="stageS1">
+                            <div class="pub-canvas-label">
+                                <span>Slide 1 — Promo &amp; Harga</span>
+                                <span style="color:#64748b;">1080×1350</span>
+                            </div>
+                            <canvas id="canvasSlide1" width="1080" height="1350"></canvas>
+                        </div>
+                        <div class="pub-canvas-stage" id="stageS2">
+                            <div class="pub-canvas-label">
+                                <span>Slide 2 — Blurb / Sinopsis</span>
+                                <span style="color:#64748b;">1080×1350</span>
+                            </div>
+                            <canvas id="canvasSlide2" width="1080" height="1350"></canvas>
+                        </div>
+                    </div>
+
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;">
+                        <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlS1">
+                            <i class="fa-solid fa-download"></i> Unduh Slide 1 (PNG HD)
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlS2">
+                            <i class="fa-solid fa-download"></i> Unduh Slide 2 (PNG HD)
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnDlBoth">
+                            <i class="fa-solid fa-layer-group"></i> Unduh Keduanya
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-gold pub-btn-sm" id="btnSaveArchive">
+                            <i class="fa-solid fa-box-archive"></i> Simpan ke Arsip Poster
+                        </button>
+                    </div>
+                </div>
+
+                <!-- DRAFT CAPTION -->
+                <div class="pub-card">
+                    <div class="pub-card-title">
+                        <span><i class="fa-solid fa-align-left"></i> Draft Caption (IG / WA / Marketplace)</span>
+                        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnRebuildCaption">
+                                <i class="fa-solid fa-rotate"></i> Susun Ulang
+                            </button>
+                            <button type="button" class="pub-btn pub-btn-success pub-btn-sm" id="btnCopyCaption">
+                                <i class="fa-regular fa-copy"></i> Salin Caption
+                            </button>
+                        </div>
+                    </div>
+                    <textarea id="captionOutput" class="pub-textarea" rows="11" style="font-family:'Plus Jakarta Sans', sans-serif; font-size:0.8rem;"></textarea>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 2: ARSIP POSTER -->
+        <section id="paneArchive" class="pub-hidden">
+            <div id="archiveGrid" class="pub-archive-grid"></div>
+            <div id="archiveEmpty" class="pub-empty pub-hidden">
+                <i class="fa-regular fa-images"></i>
+                <h3 style="margin:0 0 6px; color:#003366;">Belum ada poster di arsip</h3>
+                <p style="margin:0; font-size:0.84rem;">Klik <b>Simpan ke Arsip Poster</b> di tab Editor untuk mendokumentasikan desain poster &amp; caption terbitan baru.</p>
+            </div>
+        </section>
+    </main>
+
+    <script type="module">
+        import { auth, db } from '/js/firebase-config.js';
+        import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+        import { doc, getDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import {
+            LOCAL_LOGO_PATH,
+            PUBLISHING_PALETTES,
+            DEFAULT_ORDER_WA,
+            getPaletteById,
+            escHtml,
+            formatIndoMonthYear,
+            formatIndoDate,
+            compressImageFile,
+            loadImageSafe,
+            extractPaletteFromImage,
+            buildLaunchCaption,
+            drawPosterSlide1,
+            drawPosterSlide2,
+            loadPublishingCatalog,
+            patchCatalogBook,
+            loadPosterArchives,
+            savePosterArchive,
+            deletePosterArchive,
+            triggerDataUrlDownload
+        } from '/js/penerbitan-core.js';
+
+        function isAdminEmail(email) {
+            const e = String(email || '').trim().toLowerCase();
+            if (!e) return false;
+            if (e === 'admin@ac.id') return true;
+            const at = e.indexOf('@');
+            if (at < 1) return false;
+            const local = e.slice(0, at);
+            const domain = e.slice(at + 1);
+            if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+            return local === 'admin' || /^admin([._+-]|\d|$)/.test(local) || /(^|[._+-])admin(\d*)$/.test(local) || local === 'superadmin';
+        }
+
+        async function checkAdminUser(user) {
+            if (!user) return null;
+            if (isAdminEmail(user.email)) return { name: 'Super Administrator', email: user.email };
+            try {
+                const snap = await getDoc(doc(db, 'users', user.uid));
+                const d = snap.exists() ? (snap.data() || {}) : {};
+                if (d.role === 'admin') return { name: d.name || 'Admin Redaksi', email: user.email };
+            } catch (_) {}
+            return null;
+        }
+
+        let catalog = [];
+        let archives = [];
+        let selectedBookId = '';
+        let selectedBookStatus = {};
+        let selectedBookShopeeLink = '';
+        let activePalette = { ...PUBLISHING_PALETTES[0] };
+        let coverDataUrl = '';
+        let bmDataUrl = '';
+        let gcDataUrl = '';
+        let exDataUrl = '';
+        let editingArchiveId = null;
+
+        const imgCache = { logoImg: null, coverImg: null, bookmarkImg: null, ganciImg: null, extraImg: null };
+        const c1 = document.getElementById('canvasSlide1');
+        const c2 = document.getElementById('canvasSlide2');
+
+        function slugFile(str) {
+            return String(str || 'poster').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'poster';
+        }
+
+        function buildConfigFromForm() {
+            return {
+                judul: document.getElementById('pJudul').value.trim() || 'Judul Buku',
+                tagline: document.getElementById('pTagline').value.trim() || 'sebuah buku karya',
+                penulis: document.getElementById('pPenulis').value.trim() || 'Nama Penulis',
+                igPenulis: document.getElementById('pIg').value.trim().replace(/^@+/, ''),
+                jenis: document.getElementById('pJenis').value.trim() || 'Novel',
+                halaman: document.getElementById('pHalaman').value.trim() || '100',
+                ukuran: document.getElementById('pUkuran').value.trim() || '14x20cm',
+                jenisCover: document.getElementById('pCoverType').value.trim() || 'softcover',
+                jenisIsi: document.getElementById('pIsiType').value.trim() || 'hitam putih',
+                harga: Math.max(0, Math.round(Number(document.getElementById('pHarga').value) || 0)),
+                bulanTerbit: document.getElementById('pTerbit').value.trim() || formatIndoMonthYear(),
+                bonusText: document.getElementById('pBonusText').value.trim(),
+                qrcbn: document.getElementById('pQrcbn').value.trim(),
+                isbn: document.getElementById('pIsbn').value.trim(),
+                waPemesanan: document.getElementById('pWa').value.trim() || DEFAULT_ORDER_WA,
+                hashtags: document.getElementById('pHashtags').value.trim(),
+                blurb: document.getElementById('pBlurb').value.trim(),
+                linkShopee: selectedBookShopeeLink,
+                status: selectedBookStatus,
+                palette: { ...activePalette },
+                addons: {
+                    bookmark: { enabled: document.getElementById('aBmOn').checked, label: document.getElementById('aBmLabel').value.trim() || 'bookmark' },
+                    ganci: { enabled: document.getElementById('aGcOn').checked, label: document.getElementById('aGcLabel').value.trim() || 'ganci' },
+                    extra: { enabled: document.getElementById('aExOn').checked, label: document.getElementById('aExLabel').value.trim() || 'stiker' }
+                }
+            };
+        }
+
+        let captionDirty = false;
+        function renderPosters(syncCaption = false) {
+            const cfg = buildConfigFromForm();
+            drawPosterSlide1(c1, cfg, imgCache);
+            drawPosterSlide2(c2, cfg, imgCache);
+            if (syncCaption || !captionDirty) {
+                document.getElementById('captionOutput').value = buildLaunchCaption(cfg);
+            }
+        }
+
+        async function refreshImageAssets() {
+            const [cImg, bImg, gImg, eImg] = await Promise.all([
+                loadImageSafe(coverDataUrl),
+                loadImageSafe(bmDataUrl),
+                loadImageSafe(gcDataUrl),
+                loadImageSafe(exDataUrl)
+            ]);
+            imgCache.coverImg = cImg;
+            imgCache.bookmarkImg = bImg;
+            imgCache.ganciImg = gImg;
+            imgCache.extraImg = eImg;
+            document.getElementById('pCoverThumb').src = coverDataUrl || '/img/icon-192x192.png';
+            renderPosters();
+        }
+
+        function syncColorInputs() {
+            document.getElementById('cBg').value = activePalette.bg || '#f3f3f1';
+            document.getElementById('cAccent1').value = activePalette.accent1 || '#f2dac4';
+            document.getElementById('cAccent2').value = activePalette.accent2 || '#e4d5c3';
+            document.getElementById('cRibbon').value = activePalette.ribbonBg || '#8b907f';
+        }
+
+        function renderPaletteSwatches() {
+            const el = document.getElementById('paletteGrid');
+            el.innerHTML = PUBLISHING_PALETTES.map(p => `
+                <button type="button" class="pub-palette-btn ${activePalette.id === p.id ? 'active' : ''}" data-pal="${p.id}">
+                    <div class="pub-swatch-bar">
+                        <span style="background:${p.bg};"></span>
+                        <span style="background:${p.accent1};"></span>
+                        <span style="background:${p.accent2};"></span>
+                        <span style="background:${p.ribbonBg};"></span>
+                    </div>
+                    <div class="pub-palette-name">${escHtml(p.name)}</div>
+                </button>
+            `).join('');
+            el.querySelectorAll('.pub-palette-btn').forEach(btn => {
+                btn.onclick = () => {
+                    activePalette = { ...getPaletteById(btn.dataset.pal) };
+                    syncColorInputs();
+                    renderPaletteSwatches();
+                    renderPosters();
+                };
+            });
+        }
+
+        function syncAddonBoxes() {
+            const map = [
+                ['aBmOn', 'boxBm', 'bodyBm'],
+                ['aGcOn', 'boxGc', 'bodyGc'],
+                ['aExOn', 'boxEx', 'bodyEx']
+            ];
+            for (const [chk, box, body] of map) {
+                const on = document.getElementById(chk).checked;
+                document.getElementById(box).classList.toggle('active', on);
+                document.getElementById(body).classList.toggle('pub-hidden', !on);
+            }
+        }
+
+        async function applyBookToEditor(book) {
+            if (!book) {
+                selectedBookId = '';
+                selectedBookStatus = {};
+                selectedBookShopeeLink = '';
+                return;
+            }
+            selectedBookId = book.id || '';
+            selectedBookStatus = book.status || {};
+            selectedBookShopeeLink = book.linkShopee || '';
+            document.getElementById('catalogSelect').value = selectedBookId;
+
+            document.getElementById('pJudul').value = book.judul || '';
+            document.getElementById('pPenulis').value = book.penulis || '';
+            document.getElementById('pIg').value = book.igPenulis ? '@' + String(book.igPenulis).replace(/^@+/, '') : '';
+            document.getElementById('pJenis').value = book.jenis || 'Novel';
+            document.getElementById('pHalaman').value = book.halaman || '';
+            document.getElementById('pUkuran').value = book.ukuran || '14x20cm';
+            document.getElementById('pCoverType').value = book.jenisCover || 'softcover';
+            document.getElementById('pIsiType').value = book.jenisIsi || 'hitam putih';
+            document.getElementById('pHarga').value = Number(book.harga) || 0;
+            document.getElementById('pTerbit').value = book.bulanTerbit || formatIndoMonthYear();
+            document.getElementById('pQrcbn').value = book.qrcbn || '';
+            document.getElementById('pIsbn').value = book.isbn || '';
+            document.getElementById('pWa').value = book.waPemesanan || DEFAULT_ORDER_WA;
+            document.getElementById('pHashtags').value = book.hashtags || '';
+            document.getElementById('pBlurb').value = book.blurb || '';
+            document.getElementById('pBonusText').value = '';
+
+            coverDataUrl = book.coverBase64 || '';
+            bmDataUrl = book.addons?.bookmark?.image || '';
+            gcDataUrl = book.addons?.ganci?.image || '';
+            exDataUrl = book.addons?.extra?.image || '';
+
+            document.getElementById('aBmOn').checked = Boolean(book.addons?.bookmark?.enabled);
+            document.getElementById('aBmLabel').value = book.addons?.bookmark?.label || 'bookmark';
+            document.getElementById('aGcOn').checked = Boolean(book.addons?.ganci?.enabled);
+            document.getElementById('aGcLabel').value = book.addons?.ganci?.label || 'ganci';
+            document.getElementById('aExOn').checked = Boolean(book.addons?.extra?.enabled);
+            document.getElementById('aExLabel').value = book.addons?.extra?.label || 'stiker';
+            syncAddonBoxes();
+
+            activePalette = book.customPalette
+                ? { ...book.customPalette }
+                : { ...getPaletteById(book.paletteId || 'warm-peach') };
+            syncColorInputs();
+            renderPaletteSwatches();
+            captionDirty = false;
+            await refreshImageAssets();
+            renderPosters(true);
+        }
+
+        function makeThumbDataUrl(canvas, maxW = 360) {
+            const ratio = Math.min(1, maxW / canvas.width);
+            const t = document.createElement('canvas');
+            t.width = Math.round(canvas.width * ratio);
+            t.height = Math.round(canvas.height * ratio);
+            t.getContext('2d').drawImage(canvas, 0, 0, t.width, t.height);
+            return t.toDataURL('image/jpeg', 0.72);
+        }
+
+        async function saveToArchive() {
+            const cfg = buildConfigFromForm();
+            const caption = document.getElementById('captionOutput').value;
+            const btn = document.getElementById('btnSaveArchive');
+            const btnTop = document.getElementById('btnSaveArchiveTop');
+            btn.disabled = true; btnTop.disabled = true;
+            try {
+                const slide1Thumb = makeThumbDataUrl(c1, 360);
+                const slide2Thumb = makeThumbDataUrl(c2, 360);
+                const record = {
+                    bookId: selectedBookId || null,
+                    judul: cfg.judul,
+                    penulis: cfg.penulis,
+                    config: cfg,
+                    caption,
+                    slide1Thumb,
+                    slide2Thumb,
+                    coverBase64: coverDataUrl || '',
+                    bookmarkImage: bmDataUrl || '',
+                    ganciImage: gcDataUrl || '',
+                    extraImage: exDataUrl || ''
+                };
+                const id = await savePosterArchive(record, editingArchiveId);
+                editingArchiveId = id;
+                if (selectedBookId) {
+                    selectedBookStatus = { ...selectedBookStatus, posterDibuat: true };
+                    await patchCatalogBook(selectedBookId, { status: { posterDibuat: true } }).catch(() => {});
+                }
+                await loadArchives();
+                Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Poster & caption tersimpan ke arsip!', showConfirmButton: false, timer: 2000 });
+            } catch (err) {
+                Swal.fire('Gagal Menyimpan Arsip', err.message, 'error');
+            } finally {
+                btn.disabled = false; btnTop.disabled = false;
+            }
+        }
+
+        async function loadArchives() {
+            try {
+                archives = await loadPosterArchives();
+                document.getElementById('archiveCount').textContent = archives.length;
+                renderArchives();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        function renderArchives() {
+            const grid = document.getElementById('archiveGrid');
+            const empty = document.getElementById('archiveEmpty');
+            if (!archives.length) {
+                grid.innerHTML = '';
+                empty.classList.remove('pub-hidden');
+                return;
+            }
+            empty.classList.add('pub-hidden');
+            grid.innerHTML = archives.map(a => `
+                <article class="pub-archive-card">
+                    <div class="pub-archive-thumbs">
+                        <img src="${a.slide1Thumb || '/img/icon-192x192.png'}" alt="Slide 1">
+                        <img src="${a.slide2Thumb || '/img/icon-192x192.png'}" alt="Slide 2">
+                    </div>
+                    <div>
+                        <div style="font-weight:800; color:#003366; font-size:0.92rem;">${escHtml(a.judul || 'Poster')}</div>
+                        <div style="font-size:0.75rem; color:#64748b;">${escHtml(a.penulis || '-')} &bull; ${formatIndoDate(a.createdAtMs)}</div>
+                    </div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" data-aact="load" data-id="${a.id}"><i class="fa-solid fa-pen"></i> Muat ke Editor</button>
+                        <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" data-aact="copy" data-id="${a.id}"><i class="fa-regular fa-copy"></i> Salin Caption</button>
+                        <button type="button" class="pub-btn pub-btn-danger pub-btn-sm" data-aact="del" data-id="${a.id}"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                </article>
+            `).join('');
+
+            grid.querySelectorAll('[data-aact]').forEach(btn => {
+                const a = archives.find(x => x.id === btn.dataset.id);
+                if (!a) return;
+                btn.onclick = async () => {
+                    if (btn.dataset.aact === 'load') {
+                        editingArchiveId = a.id;
+                        selectedBookId = a.bookId || '';
+                        const cfg = a.config || {};
+                        document.getElementById('pJudul').value = cfg.judul || a.judul || '';
+                        document.getElementById('pTagline').value = cfg.tagline || 'sebuah buku karya';
+                        document.getElementById('pPenulis').value = cfg.penulis || a.penulis || '';
+                        document.getElementById('pIg').value = cfg.igPenulis ? '@' + cfg.igPenulis : '';
+                        document.getElementById('pJenis').value = cfg.jenis || 'Novel';
+                        document.getElementById('pHalaman').value = cfg.halaman || '';
+                        document.getElementById('pUkuran').value = cfg.ukuran || '14x20cm';
+                        document.getElementById('pCoverType').value = cfg.jenisCover || 'softcover';
+                        document.getElementById('pIsiType').value = cfg.jenisIsi || 'hitam putih';
+                        document.getElementById('pHarga').value = cfg.harga || 0;
+                        document.getElementById('pTerbit').value = cfg.bulanTerbit || '';
+                        document.getElementById('pBonusText').value = cfg.bonusText || '';
+                        document.getElementById('pQrcbn').value = cfg.qrcbn || '';
+                        document.getElementById('pIsbn').value = cfg.isbn || '';
+                        document.getElementById('pWa').value = cfg.waPemesanan || DEFAULT_ORDER_WA;
+                        document.getElementById('pHashtags').value = cfg.hashtags || '';
+                        document.getElementById('pBlurb').value = cfg.blurb || '';
+                        document.getElementById('captionOutput').value = a.caption || '';
+                        captionDirty = true;
+
+                        document.getElementById('aBmOn').checked = Boolean(cfg.addons?.bookmark?.enabled);
+                        document.getElementById('aBmLabel').value = cfg.addons?.bookmark?.label || 'bookmark';
+                        document.getElementById('aGcOn').checked = Boolean(cfg.addons?.ganci?.enabled);
+                        document.getElementById('aGcLabel').value = cfg.addons?.ganci?.label || 'ganci';
+                        document.getElementById('aExOn').checked = Boolean(cfg.addons?.extra?.enabled);
+                        document.getElementById('aExLabel').value = cfg.addons?.extra?.label || 'stiker';
+                        syncAddonBoxes();
+
+                        activePalette = cfg.palette ? { ...cfg.palette } : { ...PUBLISHING_PALETTES[0] };
+                        syncColorInputs();
+                        renderPaletteSwatches();
+
+                        coverDataUrl = a.coverBase64 || '';
+                        bmDataUrl = a.bookmarkImage || '';
+                        gcDataUrl = a.ganciImage || '';
+                        exDataUrl = a.extraImage || '';
+                        await refreshImageAssets();
+                        switchTab('editor');
+                    } else if (btn.dataset.aact === 'copy') {
+                        await navigator.clipboard.writeText(a.caption || '').catch(() => {});
+                        Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Caption disalin!', showConfirmButton: false, timer: 1500 });
+                    } else if (btn.dataset.aact === 'del') {
+                        const res = await Swal.fire({ title: 'Hapus Arsip Poster?', text: a.judul, icon: 'warning', showCancelButton: true, confirmButtonColor: '#dc2626', confirmButtonText: 'Hapus', cancelButtonText: 'Batal' });
+                        if (res.isConfirmed) {
+                            await deletePosterArchive(a.id);
+                            await loadArchives();
+                        }
+                    }
+                };
+            });
+        }
+
+        function switchTab(tab) {
+            document.querySelectorAll('[data-ptab]').forEach(b => b.classList.toggle('active', b.dataset.ptab === tab));
+            document.getElementById('paneEditor').classList.toggle('pub-hidden', tab !== 'editor');
+            document.getElementById('paneArchive').classList.toggle('pub-hidden', tab !== 'archive');
+        }
+
+        // EVENTS
+        document.querySelectorAll('[data-ptab]').forEach(btn => { btn.onclick = () => switchTab(btn.dataset.ptab); });
+        document.querySelectorAll('[data-view]').forEach(btn => {
+            btn.onclick = () => {
+                const mode = btn.dataset.view;
+                document.querySelectorAll('[data-view]').forEach(x => {
+                    x.classList.toggle('pub-btn-primary', x === btn);
+                    x.classList.toggle('pub-btn-outline', x !== btn);
+                });
+                const pair = document.getElementById('canvasPair');
+                pair.classList.toggle('is-single', mode !== 'both');
+                document.getElementById('stageS1').classList.toggle('pub-hidden', mode === 's2');
+                document.getElementById('stageS2').classList.toggle('pub-hidden', mode === 's1');
+            };
+        });
+
+        ['pJudul', 'pTagline', 'pPenulis', 'pIg', 'pJenis', 'pHalaman', 'pUkuran', 'pCoverType', 'pIsiType', 'pHarga', 'pTerbit', 'pBonusText', 'pQrcbn', 'pIsbn', 'pWa', 'pHashtags', 'pBlurb', 'aBmLabel', 'aGcLabel', 'aExLabel'].forEach(id => {
+            document.getElementById(id).addEventListener('input', () => renderPosters());
+        });
+        ['aBmOn', 'aGcOn', 'aExOn'].forEach(id => {
+            document.getElementById(id).addEventListener('change', () => { syncAddonBoxes(); renderPosters(); });
+        });
+        ['cBg', 'cAccent1', 'cAccent2', 'cRibbon'].forEach(id => {
+            document.getElementById(id).addEventListener('input', () => {
+                activePalette = {
+                    ...activePalette,
+                    id: 'custom',
+                    bg: document.getElementById('cBg').value,
+                    accent1: document.getElementById('cAccent1').value,
+                    accent2: document.getElementById('cAccent2').value,
+                    ribbonBg: document.getElementById('cRibbon').value
+                };
+                renderPaletteSwatches();
+                renderPosters();
+            });
+        });
+
+        document.getElementById('captionOutput').addEventListener('input', () => { captionDirty = true; });
+        document.getElementById('btnRebuildCaption').onclick = () => { captionDirty = false; renderPosters(true); };
+        document.getElementById('btnCopyCaption').onclick = async () => {
+            const txt = document.getElementById('captionOutput').value;
+            await navigator.clipboard.writeText(txt).catch(() => {});
+            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Draft caption disalin!', showConfirmButton: false, timer: 1600 });
+        };
+
+        document.getElementById('catalogSelect').onchange = (e) => {
+            editingArchiveId = null;
+            const id = e.target.value;
+            if (!id) { selectedBookId = ''; selectedBookStatus = {}; selectedBookShopeeLink = ''; return; }
+            const book = catalog.find(x => x.id === id);
+            if (book) applyBookToEditor(book);
+        };
+
+        document.getElementById('pCoverFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            coverDataUrl = await compressImageFile(f, 820, 0.88, 320000);
+            await refreshImageAssets();
+        };
+        document.getElementById('btnClearCover').onclick = async () => {
+            coverDataUrl = '';
+            document.getElementById('pCoverFile').value = '';
+            await refreshImageAssets();
+        };
+        document.getElementById('btnAutoPalette').onclick = async () => {
+            if (!coverDataUrl) return Swal.fire('Upload Cover Dulu', 'Unggah cover buku agar warna palet bisa diambil otomatis.', 'info');
+            activePalette = await extractPaletteFromImage(coverDataUrl);
+            syncColorInputs();
+            renderPaletteSwatches();
+            renderPosters();
+            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Palet disesuaikan dari cover!', showConfirmButton: false, timer: 1500 });
+        };
+        document.getElementById('aBmFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f) { bmDataUrl = await compressImageFile(f, 520, 0.86, 180000); await refreshImageAssets(); }
+        };
+        document.getElementById('aGcFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f) { gcDataUrl = await compressImageFile(f, 480, 0.86, 160000); await refreshImageAssets(); }
+        };
+        document.getElementById('aExFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f) { exDataUrl = await compressImageFile(f, 520, 0.86, 180000); await refreshImageAssets(); }
+        };
+
+        document.getElementById('btnDlS1').onclick = () => triggerDataUrlDownload(c1.toDataURL('image/png'), `${slugFile(document.getElementById('pJudul').value)}-slide1.png`);
+        document.getElementById('btnDlS2').onclick = () => triggerDataUrlDownload(c2.toDataURL('image/png'), `${slugFile(document.getElementById('pJudul').value)}-slide2.png`);
+        document.getElementById('btnDlBoth').onclick = () => {
+            const slug = slugFile(document.getElementById('pJudul').value);
+            triggerDataUrlDownload(c1.toDataURL('image/png'), `${slug}-slide1.png`);
+            setTimeout(() => triggerDataUrlDownload(c2.toDataURL('image/png'), `${slug}-slide2.png`), 350);
+        };
+        document.getElementById('btnSaveArchive').onclick = saveToArchive;
+        document.getElementById('btnSaveArchiveTop').onclick = saveToArchive;
+
+        async function boot() {
+            document.getElementById('pTerbit').value = formatIndoMonthYear();
+            document.getElementById('pWa').value = DEFAULT_ORDER_WA;
+            renderPaletteSwatches();
+            syncColorInputs();
+            imgCache.logoImg = await loadImageSafe(LOCAL_LOGO_PATH);
+
+            try {
+                catalog = await loadPublishingCatalog();
+                const sel = document.getElementById('catalogSelect');
+                sel.innerHTML = `<option value="">— Mode Manual (Tanpa Link Katalog) —</option>` +
+                    catalog.map(b => `<option value="${b.id}">${escHtml(b.judul)} — ${escHtml(b.penulis)}</option>`).join('');
+            } catch (err) {
+                console.error(err);
+            }
+
+            await loadArchives();
+            const qBookId = new URLSearchParams(window.location.search).get('bookId');
+            if (qBookId) {
+                const found = catalog.find(x => x.id === qBookId);
+                if (found) await applyBookToEditor(found);
+            }
+
+            if (document.fonts && document.fonts.ready) {
+                await document.fonts.ready;
+            }
+            renderPosters(true);
+        }
+
+        onAuthStateChanged(auth, async (user) => {
+            const admin = await checkAdminUser(user);
+            if (!admin) {
+                window.location.replace('/login.html');
+                return;
+            }
+            document.getElementById('adminIdentitySub').textContent = `${admin.name} (${admin.email})`;
+            boot();
+        });
+    </script>
+</body>
+</html>

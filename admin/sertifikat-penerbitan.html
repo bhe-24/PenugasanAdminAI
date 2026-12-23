@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Studio Sertifikat Penulis &amp; Buku - Admin Cendekia Aksara</title>
+
+    <link rel="icon" type="image/png" sizes="512x512" href="/img/icon-512x512.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;800;900&family=Lora:wght@400;500;600;700&family=Playfair+Display:wght@700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
+    <link rel="stylesheet" href="/css/penerbitan.css">
+
+    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/signature_pad@4.1.5/dist/signature_pad.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+</head>
+<body>
+
+    <header class="pub-topbar">
+        <div class="pub-topbar-inner">
+            <a href="/admin/sertifikat-penerbitan.html" class="pub-brand">
+                <img src="/img/icon-512x512.png" alt="Logo Cendekia Aksara">
+                <div>
+                    <div class="pub-brand-title">Studio Sertifikat Penerbitan</div>
+                    <div class="pub-brand-sub" id="adminIdentitySub">Memverifikasi akun admin...</div>
+                </div>
+            </a>
+
+            <nav class="pub-nav-strip" aria-label="Navigasi Penerbitan">
+                <a href="/admin/penerbitan.html" class="pub-nav-link">
+                    <i class="fa-solid fa-book"></i> Katalog
+                </a>
+                <a href="/admin/poster-penerbitan.html" class="pub-nav-link">
+                    <i class="fa-solid fa-images"></i> Studio Poster
+                </a>
+                <a href="/admin/sertifikat-penerbitan.html" class="pub-nav-link active">
+                    <i class="fa-solid fa-award"></i> Studio Sertifikat
+                </a>
+                <a href="/admin/index.html?section=penerbitan" class="pub-nav-link is-back">
+                    <i class="fa-solid fa-arrow-left"></i> Dashboard Admin
+                </a>
+            </nav>
+        </div>
+    </header>
+
+    <main class="pub-container">
+        <section class="pub-hero">
+            <div>
+                <h1><i class="fa-solid fa-award" style="color:#d4af37;"></i> Studio Sertifikat Penulis &amp; Buku (Formal &amp; Nonformal)</h1>
+                <p>Terbitkan sertifikat resmi atas nama <b>PT Cendekia Aksara Edukasi</b>. Pilih gaya <b>Formal</b> (A4 Portrait klasik dengan bingkai guilloché &amp; QR verifikasi) atau <b>Nonformal</b> (Landscape estetik mengikuti palet &amp; cover buku). Status penerimaan langsung tersinkron ke katalog buku.</p>
+            </div>
+            <div class="pub-hero-actions">
+                <button type="button" class="pub-btn pub-btn-gold" id="btnLegalizeTop">
+                    <i class="fa-solid fa-stamp"></i> Simpan &amp; Legalisir QR
+                </button>
+            </div>
+        </section>
+
+        <div class="pub-tabs" role="tablist">
+            <button type="button" class="pub-tab-btn active" data-ctab="generator">
+                <i class="fa-solid fa-certificate"></i> 1. Generator Sertifikat
+            </button>
+            <button type="button" class="pub-tab-btn" data-ctab="archive">
+                <i class="fa-solid fa-box-archive"></i> 2. Arsip Sertifikat (<span id="certArchiveCount">0</span>)
+            </button>
+        </div>
+
+        <!-- TAB 1: GENERATOR -->
+        <section id="paneGenerator" class="pub-studio-grid">
+            <div>
+                <!-- SUMBER DATA & MODE -->
+                <div class="pub-card">
+                    <div class="pub-card-title"><span><i class="fa-solid fa-layer-group"></i> Kategori, Gaya &amp; Sumber Buku</span></div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="certBookSelect">Pilih dari Katalog Penerbitan</label>
+                        <select id="certBookSelect" class="pub-select">
+                            <option value="">— Input Manual —</option>
+                        </select>
+                    </div>
+
+                    <div class="pub-field">
+                        <label class="pub-label">Kategori Sertifikat</label>
+                        <div class="pub-radio-cards">
+                            <div class="pub-radio-card active" data-cat="penulis">
+                                <strong><i class="fa-solid fa-user-pen"></i> Sertifikat Penulis</strong>
+                                <span>Pengakuan penulis resmi</span>
+                            </div>
+                            <div class="pub-radio-card" data-cat="buku">
+                                <strong><i class="fa-solid fa-book"></i> Sertifikat Buku</strong>
+                                <span>Pengesahan terbitan karya</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="pub-field" style="margin-bottom:0;">
+                        <label class="pub-label">Gaya Desain</label>
+                        <div class="pub-radio-cards">
+                            <div class="pub-radio-card active" data-style="formal">
+                                <strong><i class="fa-solid fa-scroll"></i> Formal (A4 Portrait)</strong>
+                                <span>Klasik perkamen &amp; guilloché</span>
+                            </div>
+                            <div class="pub-radio-card" data-style="nonformal">
+                                <strong><i class="fa-solid fa-palette"></i> Nonformal (Landscape)</strong>
+                                <span>Custom warna &amp; cover buku</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- IDENTITAS & KARYA -->
+                <div class="pub-card">
+                    <div class="pub-card-title">
+                        <span><i class="fa-solid fa-id-card"></i> Data Sertifikat &amp; Karya</span>
+                        <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnRegenNo"><i class="fa-solid fa-shuffle"></i> Nomor Baru</button>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cNomor">Nomor Sertifikat</label>
+                            <input type="text" id="cNomor" class="pub-input">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cTanggal">Tanggal Sertifikat</label>
+                            <input type="date" id="cTanggal" class="pub-input">
+                        </div>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="cJudul">Judul Buku / Karya *</label>
+                        <input type="text" id="cJudul" class="pub-input" placeholder="Judul karya terbitan">
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cPenulis">Nama Penulis / Pencipta *</label>
+                            <input type="text" id="cPenulis" class="pub-input" placeholder="Nama lengkap penulis">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cWarga">Kewarganegaraan</label>
+                            <input type="text" id="cWarga" class="pub-input" value="Indonesia">
+                        </div>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="cAlamat">Alamat Penulis</label>
+                        <input type="text" id="cAlamat" class="pub-input" value="Indonesia">
+                    </div>
+                    <div class="pub-form-grid-3">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cJenis">Jenis Karya</label>
+                            <input type="text" id="cJenis" class="pub-input" value="Novel / Karya Sastra">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cHalaman">Halaman</label>
+                            <input type="text" id="cHalaman" class="pub-input" placeholder="120">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cUkuran">Ukuran</label>
+                            <input type="text" id="cUkuran" class="pub-input" value="14x20 cm">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-3">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cCoverType">Jenis Cover</label>
+                            <input type="text" id="cCoverType" class="pub-input" value="Softcover">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cBulanTerbit">Bulan Terbit</label>
+                            <input type="text" id="cBulanTerbit" class="pub-input" placeholder="Desember 2026">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cTempat">Kota Terbit</label>
+                            <input type="text" id="cTempat" class="pub-input" value="Temanggung">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cQrcbn">Nomor QRCBN / CASBN</label>
+                            <input type="text" id="cQrcbn" class="pub-input" placeholder="opsional">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cIsbn">Nomor ISBN</label>
+                            <input type="text" id="cIsbn" class="pub-input" placeholder="opsional">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cMou">Referensi MOU</label>
+                            <input type="text" id="cMou" class="pub-input" placeholder="opsional">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cLisensi">Referensi Lisensi</label>
+                            <input type="text" id="cLisensi" class="pub-input" placeholder="opsional">
+                        </div>
+                    </div>
+                    <div class="pub-field" style="margin-bottom:0;">
+                        <label class="pub-label" for="cLegalitas">Status Legalitas</label>
+                        <input type="text" id="cLegalitas" class="pub-input" value="Sah, Terarsip & Dilegalisir Dewan Redaksi">
+                    </div>
+                </div>
+
+                <!-- KHUSUS NONFORMAL -->
+                <div class="pub-card pub-hidden" id="nonformalOptionsCard">
+                    <div class="pub-card-title"><span><i class="fa-solid fa-paintbrush"></i> Kustomisasi Gaya Buku (Nonformal)</span></div>
+                    <div class="pub-field">
+                        <label class="pub-label">Palet Warna Sertifikat Nonformal</label>
+                        <div class="pub-palette-grid" id="certPaletteGrid"></div>
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="cCoverFile">Cover Buku di Sisi Kiri</label>
+                        <input type="file" id="cCoverFile" accept="image/*" class="pub-input" style="padding:6px;">
+                    </div>
+                    <div class="pub-field">
+                        <label class="pub-label" for="cOpening">Kalimat Pembuka (opsional)</label>
+                        <input type="text" id="cOpening" class="pub-input" placeholder="Diberikan dengan penuh kebanggaan kepada:">
+                    </div>
+                    <div class="pub-field" style="margin-bottom:0;">
+                        <label class="pub-label" for="cAppreciation">Kalimat Apresiasi (opsional)</label>
+                        <textarea id="cAppreciation" class="pub-textarea" rows="3" placeholder="Otomatis terisi jika dikosongkan."></textarea>
+                    </div>
+                </div>
+
+                <!-- PENGESAHAN & TANDA TANGAN -->
+                <div class="pub-card">
+                    <div class="pub-card-title"><span><i class="fa-solid fa-signature"></i> Penandatangan &amp; Status Penerimaan</span></div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cSignerName">Nama Penandatangan</label>
+                            <input type="text" id="cSignerName" class="pub-input">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cSignerTitle">Jabatan</label>
+                            <input type="text" id="cSignerTitle" class="pub-input">
+                        </div>
+                    </div>
+                    <div class="pub-form-grid-2">
+                        <div class="pub-field">
+                            <label class="pub-label" for="cSignerId">Keterangan / ID Redaksi</label>
+                            <input type="text" id="cSignerId" class="pub-input" value="Dewan Redaksi • PT Cendekia Aksara Edukasi">
+                        </div>
+                        <div class="pub-field">
+                            <label class="pub-label" for="cReceipt">Status Penerimaan</label>
+                            <select id="cReceipt" class="pub-select">
+                                <option value="dibuat">Sudah Dibuat (Belum Diterima)</option>
+                                <option value="diterima">Sudah Diterima Penulis</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="pub-field" style="margin-bottom:0;">
+                        <label class="pub-label">Tanda Tangan Digital (Gambar Langsung atau Unggah PNG)</label>
+                        <canvas id="sigPadCanvas" class="pub-sig-pad"></canvas>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+                            <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnClearSig">
+                                <i class="fa-solid fa-eraser"></i> Bersihkan TTD
+                            </button>
+                            <label class="pub-btn pub-btn-outline pub-btn-sm" style="cursor:pointer;">
+                                <i class="fa-solid fa-upload"></i> Unggah TTD PNG
+                                <input type="file" id="cSigFile" accept="image/*" style="display:none;">
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RIGHT STICKY PREVIEW -->
+            <div class="pub-preview-sticky">
+                <div class="pub-card">
+                    <div class="pub-card-title">
+                        <span><i class="fa-solid fa-eye"></i> Pratinjau Sertifikat HD</span>
+                        <span class="pub-chip is-info" id="verifyStateBadge">QR Siap Dilegalisir</span>
+                    </div>
+
+                    <div class="pub-canvas-stage" style="max-width:680px; margin:0 auto;">
+                        <canvas id="canvasCert" width="1240" height="1754"></canvas>
+                    </div>
+
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;">
+                        <button type="button" class="pub-btn pub-btn-gold pub-btn-sm" id="btnLegalize">
+                            <i class="fa-solid fa-stamp"></i> Simpan &amp; Legalisir ke Arsip (Aktifkan QR)
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlPng">
+                            <i class="fa-solid fa-image"></i> Unduh PNG HD
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlPdf">
+                            <i class="fa-solid fa-file-pdf"></i> Unduh PDF Siap Cetak
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnCopyVerifyLink" disabled>
+                            <i class="fa-solid fa-link"></i> Salin Link Verifikasi
+                        </button>
+                    </div>
+                    <div id="activeVerifyUrlNote" style="margin-top:8px; font-size:0.74rem; color:#059669; word-break:break-all;"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 2: ARSIP SERTIFIKAT -->
+        <section id="paneCertArchive" class="pub-hidden">
+            <div id="certArchiveGrid" class="pub-archive-grid"></div>
+            <div id="certArchiveEmpty" class="pub-empty pub-hidden">
+                <i class="fa-solid fa-award"></i>
+                <h3 style="margin:0 0 6px; color:#003366;">Belum ada sertifikat di arsip</h3>
+                <p style="margin:0; font-size:0.84rem;">Klik <b>Simpan &amp; Legalisir ke Arsip</b> di tab Generator untuk membuat QR verifikasi aktif dan mencatat arsip resmi.</p>
+            </div>
+        </section>
+    </main>
+
+    <script type="module">
+        import { auth, db } from '/js/firebase-config.js';
+        import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js';
+        import { doc, getDoc } from 'https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js';
+        import {
+            LOCAL_LOGO_PATH,
+            DEFAULT_PUBLISHER_NAME,
+            DEFAULT_PUBLISHER_ADDR,
+            DEFAULT_SIGNER_NAME,
+            DEFAULT_SIGNER_TITLE,
+            PUBLISHING_PALETTES,
+            getPaletteById,
+            escHtml,
+            formatIndoMonthYear,
+            formatIndoDate,
+            generateCertificateNumber,
+            compressImageFile,
+            loadImageSafe,
+            generateQrDataUrl,
+            drawFormalCertificate,
+            drawNonformalCertificate,
+            loadPublishingCatalog,
+            loadCertificateArchives,
+            saveCertificateArchive,
+            updateCertificateReceiptStatus,
+            deleteCertificateArchive,
+            triggerDataUrlDownload
+        } from '/js/penerbitan-core.js';
+
+        function isAdminEmail(email) {
+            const e = String(email || '').trim().toLowerCase();
+            if (!e) return false;
+            if (e === 'admin@ac.id') return true;
+            const at = e.indexOf('@');
+            if (at < 1) return false;
+            const local = e.slice(0, at);
+            const domain = e.slice(at + 1);
+            if (domain !== 'ac.id' && !domain.endsWith('.ac.id')) return false;
+            return local === 'admin' || /^admin([._+-]|\d|$)/.test(local) || /(^|[._+-])admin(\d*)$/.test(local) || local === 'superadmin';
+        }
+
+        async function checkAdminUser(user) {
+            if (!user) return null;
+            if (isAdminEmail(user.email)) return { name: 'Super Administrator', email: user.email };
+            try {
+                const snap = await getDoc(doc(db, 'users', user.uid));
+                const d = snap.exists() ? (snap.data() || {}) : {};
+                if (d.role === 'admin') return { name: d.name || 'Admin Redaksi', email: user.email };
+            } catch (_) {}
+            return null;
+        }
+
+        let catalog = [];
+        let certArchives = [];
+        let selectedBookId = '';
+        let certCategory = 'penulis';
+        let certStyle = 'formal';
+        let activePalette = { ...PUBLISHING_PALETTES[0] };
+        let coverDataUrl = '';
+        let sigDataUrl = '';
+        let activeCertId = null;
+        let activeVerifyUrl = '';
+        let sigPad = null;
+
+        const canvasCert = document.getElementById('canvasCert');
+        const imgCache = { logoImg: null, coverImg: null, qrImg: null, signatureImg: null };
+
+        function slugFile(str) {
+            return String(str || 'sertifikat').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'sertifikat';
+        }
+
+        function initSigPad() {
+            const padCanvas = document.getElementById('sigPadCanvas');
+            const ratio = Math.max(window.devicePixelRatio || 1, 1);
+            padCanvas.width = padCanvas.offsetWidth * ratio || 420;
+            padCanvas.height = padCanvas.offsetHeight * ratio || 130;
+            padCanvas.getContext('2d').scale(ratio, ratio);
+            sigPad = new window.SignaturePad(padCanvas, { penColor: '#0f2440', minWidth: 1.4, maxWidth: 3.0 });
+            sigPad.addEventListener('endStroke', async () => {
+                if (!sigPad.isEmpty()) {
+                    sigDataUrl = sigPad.toDataURL('image/png');
+                    imgCache.signatureImg = await loadImageSafe(sigDataUrl);
+                    renderCert();
+                }
+            });
+        }
+
+        function buildCertConfig() {
+            return {
+                certCategory,
+                certStyle,
+                nomorSertifikat: document.getElementById('cNomor').value.trim() || generateCertificateNumber(certCategory),
+                tanggalSertifikat: document.getElementById('cTanggal').value || new Date().toISOString().slice(0, 10),
+                judul: document.getElementById('cJudul').value.trim() || 'Judul Buku',
+                penulis: document.getElementById('cPenulis').value.trim() || 'Nama Penulis',
+                kewarganegaraan: document.getElementById('cWarga').value.trim() || 'Indonesia',
+                alamatPenulis: document.getElementById('cAlamat').value.trim() || 'Indonesia',
+                jenis: document.getElementById('cJenis').value.trim() || 'Novel / Karya Sastra',
+                halaman: document.getElementById('cHalaman').value.trim() || '-',
+                ukuran: document.getElementById('cUkuran').value.trim() || '14x20 cm',
+                jenisCover: document.getElementById('cCoverType').value.trim() || 'Softcover',
+                bulanTerbit: document.getElementById('cBulanTerbit').value.trim() || formatIndoMonthYear(),
+                tempatTerbit: document.getElementById('cTempat').value.trim() || 'Temanggung',
+                qrcbn: document.getElementById('cQrcbn').value.trim(),
+                isbn: document.getElementById('cIsbn').value.trim(),
+                nomorMou: document.getElementById('cMou').value.trim(),
+                nomorLisensi: document.getElementById('cLisensi').value.trim(),
+                statusLegalitas: document.getElementById('cLegalitas').value.trim() || 'Sah, Terarsip & Dilegalisir Dewan Redaksi',
+                publisherName: DEFAULT_PUBLISHER_NAME,
+                publisherAddress: DEFAULT_PUBLISHER_ADDR,
+                signerName: document.getElementById('cSignerName').value.trim() || DEFAULT_SIGNER_NAME,
+                signerTitle: document.getElementById('cSignerTitle').value.trim() || DEFAULT_SIGNER_TITLE,
+                signerId: document.getElementById('cSignerId').value.trim() || 'Dewan Redaksi • PT Cendekia Aksara Edukasi',
+                openingText: document.getElementById('cOpening').value.trim(),
+                appreciationText: document.getElementById('cAppreciation').value.trim(),
+                palette: { ...activePalette },
+                receiptStatus: document.getElementById('cReceipt').value
+            };
+        }
+
+        function renderCert() {
+            const cfg = buildCertConfig();
+            if (certStyle === 'formal') {
+                drawFormalCertificate(canvasCert, cfg, imgCache);
+            } else {
+                drawNonformalCertificate(canvasCert, cfg, imgCache);
+            }
+        }
+
+        function renderCertPalettes() {
+            const el = document.getElementById('certPaletteGrid');
+            el.innerHTML = PUBLISHING_PALETTES.map(p => `
+                <button type="button" class="pub-palette-btn ${activePalette.id === p.id ? 'active' : ''}" data-pal="${p.id}">
+                    <div class="pub-swatch-bar">
+                        <span style="background:${p.bg};"></span>
+                        <span style="background:${p.accent1};"></span>
+                        <span style="background:${p.accent2};"></span>
+                        <span style="background:${p.ribbonBg};"></span>
+                    </div>
+                    <div class="pub-palette-name">${escHtml(p.name)}</div>
+                </button>
+            `).join('');
+            el.querySelectorAll('.pub-palette-btn').forEach(b => {
+                b.onclick = () => {
+                    activePalette = { ...getPaletteById(b.dataset.pal) };
+                    renderCertPalettes();
+                    renderCert();
+                };
+            });
+        }
+
+        function syncStyleCards() {
+            document.querySelectorAll('[data-cat]').forEach(el => el.classList.toggle('active', el.dataset.cat === certCategory));
+            document.querySelectorAll('[data-style]').forEach(el => el.classList.toggle('active', el.dataset.style === certStyle));
+            document.getElementById('nonformalOptionsCard').classList.toggle('pub-hidden', certStyle !== 'nonformal');
+        }
+
+        async function applyBook(book) {
+            if (!book) { selectedBookId = ''; return; }
+            selectedBookId = book.id || '';
+            activeCertId = null;
+            activeVerifyUrl = '';
+            document.getElementById('certBookSelect').value = selectedBookId;
+            document.getElementById('btnCopyVerifyLink').disabled = true;
+            document.getElementById('activeVerifyUrlNote').textContent = '';
+            document.getElementById('verifyStateBadge').textContent = 'QR Siap Dilegalisir';
+            document.getElementById('verifyStateBadge').className = 'pub-chip is-info';
+
+            document.getElementById('cJudul').value = book.judul || '';
+            document.getElementById('cPenulis').value = book.penulis || '';
+            document.getElementById('cJenis').value = book.jenis || 'Novel / Karya Sastra';
+            document.getElementById('cHalaman').value = book.halaman || '';
+            document.getElementById('cUkuran').value = book.ukuran || '14x20 cm';
+            document.getElementById('cCoverType').value = book.jenisCover || 'Softcover';
+            document.getElementById('cBulanTerbit').value = book.bulanTerbit || formatIndoMonthYear();
+            document.getElementById('cQrcbn').value = book.qrcbn || '';
+            document.getElementById('cIsbn').value = book.isbn || '';
+            document.getElementById('cMou').value = book.nomorMou || '';
+            document.getElementById('cLisensi').value = book.nomorLisensi || '';
+
+            coverDataUrl = book.coverBase64 || '';
+            imgCache.coverImg = await loadImageSafe(coverDataUrl);
+            activePalette = book.customPalette ? { ...book.customPalette } : { ...getPaletteById(book.paletteId || 'warm-peach') };
+            renderCertPalettes();
+            renderCert();
+        }
+
+        function makeThumb(canvas, maxW = 360) {
+            const ratio = Math.min(1, maxW / canvas.width);
+            const t = document.createElement('canvas');
+            t.width = Math.round(canvas.width * ratio);
+            t.height = Math.round(canvas.height * ratio);
+            t.getContext('2d').drawImage(canvas, 0, 0, t.width, t.height);
+            return t.toDataURL('image/jpeg', 0.72);
+        }
+
+        async function legalizeAndArchive() {
+            const cfg = buildCertConfig();
+            if (!cfg.judul || cfg.judul === 'Judul Buku' || !cfg.penulis || cfg.penulis === 'Nama Penulis') {
+                return Swal.fire('Data Belum Lengkap', 'Mohon isi Judul Karya dan Nama Penulis terlebih dahulu.', 'warning');
+            }
+            const btn = document.getElementById('btnLegalize');
+            const btnTop = document.getElementById('btnLegalizeTop');
+            btn.disabled = true; btnTop.disabled = true;
+
+            try {
+                const payload = {
+                    ...cfg,
+                    bookId: selectedBookId || null,
+                    coverBase64: certStyle === 'nonformal' ? (coverDataUrl || '') : '',
+                    signatureBase64: sigDataUrl || ''
+                };
+                const savedId = await saveCertificateArchive(payload, activeCertId);
+                activeCertId = savedId;
+                activeVerifyUrl = `https://www.edu-cendekia.my.id/verifikasi-naskah.html?cert=${encodeURIComponent(savedId)}`;
+
+                const qrData = await generateQrDataUrl(activeVerifyUrl, 260);
+                imgCache.qrImg = await loadImageSafe(qrData);
+                renderCert();
+
+                const thumb = makeThumb(canvasCert, 380);
+                await saveCertificateArchive({ verifyUrl: activeVerifyUrl, thumb }, savedId);
+
+                if (selectedBookId) {
+                    await updateCertificateReceiptStatus(savedId, selectedBookId, certCategory, cfg.receiptStatus);
+                }
+
+                document.getElementById('verifyStateBadge').textContent = 'Terverifikasi & QR Aktif';
+                document.getElementById('verifyStateBadge').className = 'pub-chip is-yes';
+                document.getElementById('btnCopyVerifyLink').disabled = false;
+                document.getElementById('activeVerifyUrlNote').innerHTML = `<i class="fa-solid fa-circle-check"></i> Link verifikasi aktif: <a href="${activeVerifyUrl}" target="_blank" rel="noopener">${escHtml(activeVerifyUrl)}</a>`;
+
+                await loadArchives();
+                Swal.fire('Berhasil Dilegalisir!', 'Sertifikat telah masuk arsip resmi, QR verifikasi aktif, dan status katalog buku diperbarui.', 'success');
+            } catch (err) {
+                console.error(err);
+                Swal.fire('Gagal Legalisir', err.message, 'error');
+            } finally {
+                btn.disabled = false; btnTop.disabled = false;
+            }
+        }
+
+        function downloadPdf() {
+            const { jsPDF } = window.jspdf || {};
+            if (!jsPDF) return Swal.fire('Error', 'Pustaka jsPDF gagal dimuat.', 'error');
+            const isLandscape = certStyle === 'nonformal';
+            const pdf = new jsPDF({ orientation: isLandscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
+            const w = isLandscape ? 297 : 210;
+            const h = isLandscape ? 210 : 297;
+            pdf.addImage(canvasCert.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, w, h);
+            pdf.save(`sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}.pdf`);
+        }
+
+        async function loadArchives() {
+            try {
+                certArchives = await loadCertificateArchives();
+                document.getElementById('certArchiveCount').textContent = certArchives.length;
+                renderArchives();
+            } catch (err) {
+                console.error(err);
+            }
+        }
+
+        function renderArchives() {
+            const grid = document.getElementById('certArchiveGrid');
+            const empty = document.getElementById('certArchiveEmpty');
+            if (!certArchives.length) {
+                grid.innerHTML = '';
+                empty.classList.remove('pub-hidden');
+                return;
+            }
+            empty.classList.add('pub-hidden');
+            grid.innerHTML = certArchives.map(a => {
+                const received = a.receiptStatus === 'diterima';
+                const verifyHref = a.verifyUrl || `https://www.edu-cendekia.my.id/verifikasi-naskah.html?cert=${encodeURIComponent(a.id)}`;
+                return `
+                <article class="pub-archive-card">
+                    ${a.thumb ? `<img class="pub-archive-single-thumb" src="${a.thumb}" alt="Sertifikat ${escHtml(a.judul)}">` : ''}
+                    <div>
+                        <div style="display:flex; gap:5px; flex-wrap:wrap; margin-bottom:5px;">
+                            <span class="pub-chip is-info">${a.certCategory === 'buku' ? 'Sertifikat Buku' : 'Sertifikat Penulis'}</span>
+                            <span class="pub-chip is-addon">${a.certStyle === 'nonformal' ? 'Nonformal' : 'Formal'}</span>
+                            <span class="pub-chip ${received ? 'is-yes' : 'is-warn'}">${received ? 'Diterima' : 'Belum Diterima'}</span>
+                        </div>
+                        <div style="font-weight:800; color:#003366; font-size:0.9rem;">${escHtml(a.judul || '-')}</div>
+                        <div style="font-size:0.75rem; color:#475569;">${escHtml(a.penulis || '-')} &bull; <code>${escHtml(a.nomorSertifikat || '-')}</code></div>
+                        <div style="font-size:0.72rem; color:#64748b;">${formatIndoDate(a.tanggalSertifikat || a.createdAtMs)}</div>
+                    </div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" data-cact="toggle" data-id="${a.id}">
+                            <i class="fa-solid ${received ? 'fa-rotate-left' : 'fa-circle-check'}"></i> ${received ? 'Tandai Belum' : 'Tandai Diterima'}
+                        </button>
+                        <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" data-cact="load" data-id="${a.id}"><i class="fa-solid fa-pen"></i> Muat</button>
+                        <a href="${escHtml(verifyHref)}" target="_blank" rel="noopener" class="pub-btn pub-btn-gold pub-btn-sm"><i class="fa-solid fa-qrcode"></i> Verifikasi</a>
+                        <button type="button" class="pub-btn pub-btn-danger pub-btn-sm" data-cact="del" data-id="${a.id}"><i class="fa-solid fa-trash"></i></button>
+                    </div>
+                </article>`;
+            }).join('');
+
+            grid.querySelectorAll('[data-cact]').forEach(btn => {
+                const a = certArchives.find(x => x.id === btn.dataset.id);
+                if (!a) return;
+                btn.onclick = async () => {
+                    if (btn.dataset.cact === 'toggle') {
+                        const next = a.receiptStatus === 'diterima' ? 'dibuat' : 'diterima';
+                        await updateCertificateReceiptStatus(a.id, a.bookId, a.certCategory, next);
+                        await loadArchives();
+                    } else if (btn.dataset.cact === 'load') {
+                        activeCertId = a.id;
+                        selectedBookId = a.bookId || '';
+                        certCategory = a.certCategory || 'penulis';
+                        certStyle = a.certStyle || 'formal';
+                        syncStyleCards();
+                        document.getElementById('cNomor').value = a.nomorSertifikat || '';
+                        document.getElementById('cTanggal').value = a.tanggalSertifikat || new Date().toISOString().slice(0, 10);
+                        document.getElementById('cJudul').value = a.judul || '';
+                        document.getElementById('cPenulis').value = a.penulis || '';
+                        document.getElementById('cWarga').value = a.kewarganegaraan || 'Indonesia';
+                        document.getElementById('cAlamat').value = a.alamatPenulis || 'Indonesia';
+                        document.getElementById('cJenis').value = a.jenis || 'Novel / Karya Sastra';
+                        document.getElementById('cHalaman').value = a.halaman || '';
+                        document.getElementById('cUkuran').value = a.ukuran || '14x20 cm';
+                        document.getElementById('cCoverType').value = a.jenisCover || 'Softcover';
+                        document.getElementById('cBulanTerbit').value = a.bulanTerbit || '';
+                        document.getElementById('cTempat').value = a.tempatTerbit || 'Temanggung';
+                        document.getElementById('cQrcbn').value = a.qrcbn || '';
+                        document.getElementById('cIsbn').value = a.isbn || '';
+                        document.getElementById('cMou').value = a.nomorMou || '';
+                        document.getElementById('cLisensi').value = a.nomorLisensi || '';
+                        document.getElementById('cLegalitas').value = a.statusLegalitas || 'Sah, Terarsip & Dilegalisir Dewan Redaksi';
+                        document.getElementById('cSignerName').value = a.signerName || DEFAULT_SIGNER_NAME;
+                        document.getElementById('cSignerTitle').value = a.signerTitle || DEFAULT_SIGNER_TITLE;
+                        document.getElementById('cSignerId').value = a.signerId || 'Dewan Redaksi • PT Cendekia Aksara Edukasi';
+                        document.getElementById('cOpening').value = a.openingText || '';
+                        document.getElementById('cAppreciation').value = a.appreciationText || '';
+                        document.getElementById('cReceipt').value = a.receiptStatus || 'dibuat';
+                        activePalette = a.palette ? { ...a.palette } : { ...PUBLISHING_PALETTES[0] };
+                        renderCertPalettes();
+
+                        coverDataUrl = a.coverBase64 || '';
+                        sigDataUrl = a.signatureBase64 || '';
+                        activeVerifyUrl = a.verifyUrl || `https://www.edu-cendekia.my.id/verifikasi-naskah.html?cert=${encodeURIComponent(a.id)}`;
+                        const qrData = await generateQrDataUrl(activeVerifyUrl, 260);
+                        imgCache.coverImg = await loadImageSafe(coverDataUrl);
+                        imgCache.signatureImg = await loadImageSafe(sigDataUrl);
+                        imgCache.qrImg = await loadImageSafe(qrData);
+                        document.getElementById('btnCopyVerifyLink').disabled = false;
+                        document.getElementById('verifyStateBadge').textContent = 'Terverifikasi & QR Aktif';
+                        document.getElementById('verifyStateBadge').className = 'pub-chip is-yes';
+                        document.getElementById('activeVerifyUrlNote').innerHTML = `<i class="fa-solid fa-circle-check"></i> Link verifikasi: <a href="${activeVerifyUrl}" target="_blank" rel="noopener">${escHtml(activeVerifyUrl)}</a>`;
+                        renderCert();
+                        switchTab('generator');
+                    } else if (btn.dataset.cact === 'del') {
+                        const res = await Swal.fire({ title: 'Hapus Arsip Sertifikat?', text: a.nomorSertifikat, icon: 'warning', showCancelButton: true, confirmButtonColor: '#dc2626', confirmButtonText: 'Hapus', cancelButtonText: 'Batal' });
+                        if (res.isConfirmed) {
+                            await deleteCertificateArchive(a.id);
+                            await loadArchives();
+                        }
+                    }
+                };
+            });
+        }
+
+        function switchTab(tab) {
+            document.querySelectorAll('[data-ctab]').forEach(b => b.classList.toggle('active', b.dataset.ctab === tab));
+            document.getElementById('paneGenerator').classList.toggle('pub-hidden', tab !== 'generator');
+            document.getElementById('paneCertArchive').classList.toggle('pub-hidden', tab !== 'archive');
+        }
+
+        // EVENTS
+        document.querySelectorAll('[data-ctab]').forEach(b => { b.onclick = () => switchTab(b.dataset.ctab); });
+        document.querySelectorAll('[data-cat]').forEach(card => {
+            card.onclick = () => {
+                certCategory = card.dataset.cat;
+                document.getElementById('cNomor').value = generateCertificateNumber(certCategory);
+                syncStyleCards();
+                renderCert();
+            };
+        });
+        document.querySelectorAll('[data-style]').forEach(card => {
+            card.onclick = () => {
+                certStyle = card.dataset.style;
+                syncStyleCards();
+                renderCert();
+            };
+        });
+        document.getElementById('btnRegenNo').onclick = () => {
+            document.getElementById('cNomor').value = generateCertificateNumber(certCategory);
+            renderCert();
+        };
+        document.getElementById('certBookSelect').onchange = (e) => {
+            const book = catalog.find(x => x.id === e.target.value);
+            applyBook(book || null);
+        };
+        ['cNomor', 'cTanggal', 'cJudul', 'cPenulis', 'cWarga', 'cAlamat', 'cJenis', 'cHalaman', 'cUkuran', 'cCoverType', 'cBulanTerbit', 'cTempat', 'cQrcbn', 'cIsbn', 'cMou', 'cLisensi', 'cLegalitas', 'cOpening', 'cAppreciation', 'cSignerName', 'cSignerTitle', 'cSignerId', 'cReceipt'].forEach(id => {
+            document.getElementById(id).addEventListener('input', renderCert);
+        });
+        document.getElementById('cCoverFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f) {
+                coverDataUrl = await compressImageFile(f, 720, 0.86, 220000);
+                imgCache.coverImg = await loadImageSafe(coverDataUrl);
+                renderCert();
+            }
+        };
+        document.getElementById('btnClearSig').onclick = () => {
+            if (sigPad) sigPad.clear();
+            sigDataUrl = '';
+            imgCache.signatureImg = null;
+            renderCert();
+        };
+        document.getElementById('cSigFile').onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (!f) return;
+            const reader = new FileReader();
+            reader.onload = async () => {
+                sigDataUrl = reader.result;
+                imgCache.signatureImg = await loadImageSafe(sigDataUrl);
+                renderCert();
+            };
+            reader.readAsDataURL(f);
+        };
+
+        document.getElementById('btnLegalize').onclick = legalizeAndArchive;
+        document.getElementById('btnLegalizeTop').onclick = legalizeAndArchive;
+        document.getElementById('btnDlPng').onclick = () => triggerDataUrlDownload(canvasCert.toDataURL('image/png'), `sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}.png`);
+        document.getElementById('btnDlPdf').onclick = downloadPdf;
+        document.getElementById('btnCopyVerifyLink').onclick = async () => {
+            if (!activeVerifyUrl) return;
+            await navigator.clipboard.writeText(activeVerifyUrl).catch(() => {});
+            Swal.fire({ toast: true, position: 'top-end', icon: 'success', title: 'Link verifikasi disalin!', showConfirmButton: false, timer: 1600 });
+        };
+
+        async function boot() {
+            document.getElementById('cNomor').value = generateCertificateNumber('penulis');
+            document.getElementById('cTanggal').value = new Date().toISOString().slice(0, 10);
+            document.getElementById('cBulanTerbit').value = formatIndoMonthYear();
+            document.getElementById('cSignerName').value = DEFAULT_SIGNER_NAME;
+            document.getElementById('cSignerTitle').value = DEFAULT_SIGNER_TITLE;
+            renderCertPalettes();
+            syncStyleCards();
+            initSigPad();
+
+            const [logo, qrPreview] = await Promise.all([
+                loadImageSafe(LOCAL_LOGO_PATH),
+                generateQrDataUrl('https://www.edu-cendekia.my.id/verifikasi-naskah.html', 240)
+            ]);
+            imgCache.logoImg = logo;
+            imgCache.qrImg = await loadImageSafe(qrPreview);
+
+            try {
+                catalog = await loadPublishingCatalog();
+                const sel = document.getElementById('certBookSelect');
+                sel.innerHTML = `<option value="">— Input Manual —</option>` +
+                    catalog.map(b => `<option value="${b.id}">${escHtml(b.judul)} — ${escHtml(b.penulis)}</option>`).join('');
+            } catch (err) {
+                console.error(err);
+            }
+
+            await loadArchives();
+            const qBookId = new URLSearchParams(window.location.search).get('bookId');
+            if (qBookId) {
+                const found = catalog.find(x => x.id === qBookId);
+                if (found) await applyBook(found);
+            }
+
+            if (document.fonts && document.fonts.ready) {
+                await document.fonts.ready;
+            }
+            renderCert();
+        }
+
+        onAuthStateChanged(auth, async (user) => {
+            const admin = await checkAdminUser(user);
+            if (!admin) {
+                window.location.replace('/login.html');
+                return;
+            }
+            document.getElementById('adminIdentitySub').textContent = `${admin.name} (${admin.email})`;
+            boot();
+        });
+    </script>
+</body>
+</html>
