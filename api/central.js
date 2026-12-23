@@ -4495,6 +4495,82 @@ KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
                 return res.status(200).json({ ok: true, form: formOut, aiSummary });
             }
 
+            // ---------------------------------------------------------
+            // [PENERBITAN] AI RINGKAS BLURB 1 PARAGRAF UTUH PER KALIMAT
+            // ---------------------------------------------------------
+            case 'penerbitan-ringkas-blurb': {
+                await verifyAdminCaller(req);
+                const rawBlurb = String(payload.blurb || '').trim().slice(0, 4000);
+                if (rawBlurb.length < 10) {
+                    return res.status(400).json({ error: 'Isi blurb minimal 10 karakter terlebih dahulu agar AI dapat meringkasnya.' });
+                }
+                const judul = String(payload.judul || '').trim().slice(0, 180);
+                const jenis = String(payload.jenis || 'Buku').trim().slice(0, 80);
+                const penulis = String(payload.penulis || '').trim().slice(0, 160);
+                const maxSentences = Math.max(3, Math.min(7, parseInt(payload.maxSentences, 10) || 5));
+                const maxWords = Math.max(35, Math.min(85, parseInt(payload.maxWords, 10) || 65));
+
+                const sysPrompt = `Kamu adalah editor profesional Penerbit Cendekia Aksara.
+Tugas: Ringkas atau rapikan blurb buku berikut menjadi TEPAT 1 PARAGRAF utuh yang memikat pembaca, dengan kaidah bahasa Indonesia yang alami dan rapi.
+Aturan wajib:
+- Keluaran HANYA 1 paragraf teks biasa (tanpa baris baru, tanpa poin/bullet, tanpa tanda kutip pembuka/penutup, tanpa markdown, tanpa kalimat pengantar seperti "Berikut ringkasannya:").
+- Terdiri dari 3 sampai ${maxSentences} kalimat lengkap (sekitar 45 sampai ${maxWords} kata).
+- Setiap kalimat WAJIB selesai secara utuh dan diakhiri tanda baca titik (.), tanda seru (!), atau tanda tanya (?). Jangan pernah memotong di tengah kalimat.`;
+
+                const usrPrompt = `Judul: ${judul || '-'}
+Genre/Jenis: ${jenis}
+Penulis: ${penulis || '-'}
+Blurb asli:
+"""
+${rawBlurb}
+"""`;
+
+                let aiText = '';
+                try {
+                    aiText = await generateWithFallback(sysPrompt, usrPrompt, 0.35, false, true);
+                } catch (_) {
+                    aiText = await generateWithFallback(sysPrompt, usrPrompt, 0.35, false, false);
+                }
+
+                let clean = String(aiText || '')
+                    .replace(/```[\s\S]*?```/g, '')
+                    .replace(/\r?\n+/g, ' ')
+                    .replace(/^["'“”]+|["'“”]+$/g, '')
+                    .replace(/\s{2,}/g, ' ')
+                    .trim();
+
+                const sentences = (clean.match(/[^.!?]+(?:[.!?]+["”’)]*|$)/g) || [clean])
+                    .map(s => s.trim())
+                    .filter(Boolean);
+                const countWords = (s) => s.split(/\s+/).filter(Boolean).length;
+                const picked = [];
+                let totalW = 0;
+                for (const s of sentences) {
+                    const sw = countWords(s);
+                    if (picked.length === 0) {
+                        picked.push(s);
+                        totalW += sw;
+                        continue;
+                    }
+                    if (picked.length >= maxSentences) break;
+                    if (totalW + sw > maxWords + 12) break;
+                    picked.push(s);
+                    totalW += sw;
+                }
+                let finalBlurb = picked.join(' ').trim();
+                if (finalBlurb && !/[.!?]["”’)]*$/.test(finalBlurb)) finalBlurb += '.';
+                if (!finalBlurb) {
+                    return res.status(500).json({ error: 'AI tidak menghasilkan ringkasan blurb. Silakan coba lagi.' });
+                }
+
+                return res.status(200).json({
+                    ok: true,
+                    blurb: finalBlurb,
+                    sentenceCount: picked.length,
+                    wordCount: countWords(finalBlurb)
+                });
+            }
+
             default:
                 return res.status(404).json({ error: `Action '${action}' tidak dikenali oleh sistem API Central.` });
         }

@@ -125,8 +125,8 @@
                             <input type="text" id="pJudul" class="pub-input" value="Judul Buku">
                         </div>
                         <div class="pub-field">
-                            <label class="pub-label" for="pTagline">Tagline Atas Judul</label>
-                            <input type="text" id="pTagline" class="pub-input" value="KARYA TERBITAN TERBARU">
+                            <label class="pub-label" for="pTagline">Tagline Atas Penulis</label>
+                            <input type="text" id="pTagline" class="pub-input" value="karya terbaru">
                         </div>
                     </div>
                     <div class="pub-form-grid-2">
@@ -190,7 +190,7 @@
                     <div class="pub-form-grid-2">
                         <div class="pub-field">
                             <label class="pub-label" for="pWa">WA Pemesanan</label>
-                            <input type="text" id="pWa" class="pub-input" placeholder="0859-3918-8592">
+                            <input type="text" id="pWa" class="pub-input" placeholder="08895615630">
                         </div>
                         <div class="pub-field">
                             <label class="pub-label" for="pHashtags">Hashtag Tambahan</label>
@@ -198,8 +198,17 @@
                         </div>
                     </div>
                     <div class="pub-field" style="margin-bottom:0;">
-                        <label class="pub-label" for="pBlurb">Blurb / Sinopsis (Slide 2 &amp; Caption)</label>
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:5px;">
+                            <label class="pub-label" for="pBlurb" style="margin:0;">Blurb / Sinopsis (Maks. 1 Paragraf Utuh)</label>
+                            <button type="button" class="pub-btn pub-btn-gold pub-btn-sm" id="btnAiBlurb" style="padding:5px 10px; font-size:0.72rem;">
+                                <i class="fa-solid fa-wand-magic-sparkles"></i> Ringkas 1 Paragraf (AI)
+                            </button>
+                        </div>
                         <textarea id="pBlurb" class="pub-textarea" rows="4">Sebuah perjalanan kata yang menghadirkan refleksi mendalam tentang harapan, persahabatan, dan keberanian melangkah. Diterbitkan secara eksklusif oleh Penerbit Cendekia Aksara untuk menemani setiap ruang baca Anda.</textarea>
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:6px;">
+                            <span id="blurbStatsBadge" class="pub-chip is-info">0 kalimat • 0 kata • 1 paragraf</span>
+                            <span style="font-size:0.68rem; color:#64748b;">Dipotong antar kalimat utuh (tidak pernah terpotong di tengah kalimat).</span>
+                        </div>
                     </div>
                 </div>
 
@@ -338,6 +347,7 @@
             compressImageFile,
             loadImageSafe,
             extractPaletteFromImage,
+            formatBlurbSingleParagraph,
             buildLaunchCaption,
             drawPosterSlide1,
             drawPosterSlide2,
@@ -395,7 +405,7 @@
         function buildConfigFromForm() {
             return {
                 judul: document.getElementById('pJudul').value.trim() || 'Judul Buku',
-                tagline: document.getElementById('pTagline').value.trim() || 'KARYA TERBITAN TERBARU',
+                tagline: document.getElementById('pTagline').value.trim() || 'karya terbaru',
                 penulis: document.getElementById('pPenulis').value.trim() || 'Nama Penulis',
                 igPenulis: document.getElementById('pIg').value.trim().replace(/^@+/, ''),
                 jenis: document.getElementById('pJenis').value.trim() || 'Novel',
@@ -422,9 +432,25 @@
             };
         }
 
+        function updateBlurbBadge() {
+            const raw = document.getElementById('pBlurb').value || '';
+            const hasMultiPara = /\r?\n\s*\r?\n/.test(raw.trim());
+            const info = formatBlurbSingleParagraph(raw, { maxSentences: 7, maxWords: 80 });
+            const badge = document.getElementById('blurbStatsBadge');
+            if (!badge) return;
+            if (info.wasTrimmed || hasMultiPara) {
+                badge.className = 'pub-chip is-warn';
+                badge.textContent = `${info.sentenceCount}/${info.originalSentences} kalimat tampil • ${info.wordCount} kata${hasMultiPara ? ' • multi-paragraf' : ' • dipadatkan'}`;
+            } else {
+                badge.className = 'pub-chip is-yes';
+                badge.textContent = `${info.sentenceCount} kalimat • ${info.wordCount} kata • 1 paragraf`;
+            }
+        }
+
         let captionDirty = false;
         function renderPosters(syncCaption = false) {
             const cfg = buildConfigFromForm();
+            updateBlurbBadge();
             drawPosterSlide1(c1, cfg, imgCache);
             drawPosterSlide2(c2, cfg, imgCache);
             if (syncCaption || !captionDirty) {
@@ -785,6 +811,68 @@
         };
         document.getElementById('btnSaveArchive').onclick = saveToArchive;
         document.getElementById('btnSaveArchiveTop').onclick = saveToArchive;
+
+        document.getElementById('btnAiBlurb').onclick = async () => {
+            const raw = document.getElementById('pBlurb').value.trim();
+            if (raw.length < 10) {
+                return Swal.fire('Blurb Terlalu Singkat', 'Tuliskan blurb atau sinopsis minimal 10 karakter terlebih dahulu.', 'info');
+            }
+            const btn = document.getElementById('btnAiBlurb');
+            const ori = btn.innerHTML;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Meringkas AI...';
+            try {
+                let summarized = '';
+                let usedFallback = false;
+                try {
+                    const token = auth.currentUser ? await auth.currentUser.getIdToken() : '';
+                    const res = await fetch('/api/central', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            ...(token ? { Authorization: `Bearer ${token}` } : {})
+                        },
+                        body: JSON.stringify({
+                            action: 'penerbitan-ringkas-blurb',
+                            judul: document.getElementById('pJudul').value.trim(),
+                            jenis: document.getElementById('pJenis').value.trim(),
+                            penulis: document.getElementById('pPenulis').value.trim(),
+                            blurb: raw,
+                            maxSentences: 5,
+                            maxWords: 68
+                        })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data.blurb) throw new Error(data.error || `HTTP ${res.status}`);
+                    summarized = String(data.blurb).trim();
+                } catch (_) {
+                    usedFallback = true;
+                    summarized = formatBlurbSingleParagraph(raw, { maxSentences: 5, maxWords: 68 }).text;
+                }
+
+                document.getElementById('pBlurb').value = summarized;
+                captionDirty = false;
+                renderPosters(true);
+
+                if (selectedBookId) {
+                    await patchCatalogBook(selectedBookId, { blurb: summarized }).catch(() => {});
+                }
+
+                Swal.fire({
+                    toast: true,
+                    position: 'top-end',
+                    icon: usedFallback ? 'info' : 'success',
+                    title: usedFallback
+                        ? 'Dirapikan 1 paragraf per kalimat utuh (cadangan lokal)'
+                        : (selectedBookId ? 'Blurb diringkas AI & tersimpan ke katalog!' : 'Blurb diringkas AI menjadi 1 paragraf!'),
+                    showConfirmButton: false,
+                    timer: 2200
+                });
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = ori;
+            }
+        };
 
         async function boot() {
             document.getElementById('pTerbit').value = formatIndoMonthYear();
