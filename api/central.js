@@ -6,6 +6,12 @@ import admin from 'firebase-admin';
 import OpenAI from 'openai';
 import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
 import { GoogleGenAI } from '@google/genai';
+import {
+    fetchWilayah,
+    calculateShippingRates,
+    computeFormShippingServer,
+    formatShippingAddressText
+} from './_shipping.js';
 
 // ==========================================
 // 1. INISIALISASI ENVIRONMENT VARIABLES & KLIEN
@@ -3831,6 +3837,36 @@ ATURAN KETAT:
             // ---------------------------------------------------------
             // [FORM 8] PUBLIK: SUBMIT JAWABAN (+ CEK KUOTA + KUIS + PEMBAYARAN WAJIB)
             // ---------------------------------------------------------
+            case 'shipping-wilayah': {
+                const level = String(payload.level || req.query?.level || 'provinces').trim().toLowerCase();
+                const code = String(payload.code || req.query?.code || '').trim();
+                try {
+                    const out = await fetchWilayah(level, code);
+                    res.setHeader('Cache-Control', 'public, max-age=3600');
+                    return res.status(200).json({ ok: true, level, code, ...out });
+                } catch (err) {
+                    return res.status(err.statusCode || 502).json({ ok: false, error: err.message });
+                }
+            }
+
+            case 'shipping-rates': {
+                const totalQty = Math.max(1, parseInt(payload.totalQty, 10) || 1);
+                const weightPerItemGram = Math.max(50, Math.min(5000, Math.round(Number(payload.weightPerItemGram) || 300)));
+                const weightGram = payload.weightGram
+                    ? Math.max(100, Math.round(Number(payload.weightGram) || 300))
+                    : totalQty * weightPerItemGram;
+                const result = calculateShippingRates({
+                    provinceCode: payload.provinceCode || '',
+                    provinceName: payload.provinceName || '',
+                    regencyCode: payload.regencyCode || '',
+                    regencyName: payload.regencyName || '',
+                    districtName: payload.districtName || '',
+                    weightGram,
+                    couriers: Array.isArray(payload.couriers) ? payload.couriers : ['jnt', 'jne']
+                });
+                return res.status(200).json({ ok: true, ...result });
+            }
+
             case 'form-submit': {
                 const fb = initFormFirebase();
                 if (!fb) return res.status(500).json({ error: 'Database formulir belum siap.' });
@@ -3876,14 +3912,54 @@ ATURAN KETAT:
                     }
                 }
 
-                // Cek pembayaran wajib / item pembelian buku berharga
+                // Cek alamat pengiriman & ongkir otomatis (J&T Express / JNE)
+                const serverShipping = computeFormShippingServer(formObj, answers, quantities);
+                if (serverShipping.hasShippingQuestion && serverShipping.required && !serverShipping.isComplete) {
+                    return res.status(400).json({ error: 'Alamat pengiriman (Provinsi, Kabupaten/Kota, Kecamatan, Detail Alamat) & pilihan kurir (J&T / JNE) wajib dilengkapi.' });
+                }
+                const shippingCost = serverShipping.hasShippingQuestion ? serverShipping.shippingCost : 0;
+                const normalizedAnswers = { ...answers };
+                let shippingSummary = null;
+                if (serverShipping.hasShippingQuestion) {
+                    shippingSummary = {
+                        questionId: serverShipping.questionId,
+                        courier: serverShipping.courier,
+                        courierName: serverShipping.courierName,
+                        service: serverShipping.service,
+                        etd: serverShipping.etd,
+                        weightGram: serverShipping.weightGram,
+                        weightKg: serverShipping.weightKg,
+                        originLabel: serverShipping.originLabel,
+                        destinationLabel: serverShipping.destinationLabel,
+                        fullAddress: serverShipping.fullAddress,
+                        cost: shippingCost
+                    };
+                    const rawShipAns = (normalizedAnswers[serverShipping.questionId] && typeof normalizedAnswers[serverShipping.questionId] === 'object')
+                        ? normalizedAnswers[serverShipping.questionId]
+                        : {};
+                    normalizedAnswers[serverShipping.questionId] = {
+                        ...rawShipAns,
+                        courier: serverShipping.courier || rawShipAns.courier || '',
+                        courierName: serverShipping.courierName || rawShipAns.courierName || '',
+                        service: serverShipping.service || rawShipAns.service || '',
+                        etd: serverShipping.etd || rawShipAns.etd || '',
+                        weightGram: serverShipping.weightGram,
+                        weightKg: serverShipping.weightKg,
+                        shippingCost,
+                        originLabel: serverShipping.originLabel,
+                        destinationLabel: serverShipping.destinationLabel,
+                        formattedText: serverShipping.fullAddress || formatShippingAddressText(rawShipAns)
+                    };
+                }
+
+                // Cek pembayaran wajib / item pembelian buku berharga / ongkir
                 const serverOrder = computeFormOrderItemsServer(formObj, answers, quantities);
                 const isMandatoryMode = formObj.payment?.mode === 'mandatory';
                 const serverBaseAmount = isMandatoryMode ? Math.max(0, Math.round(Number(formObj.payment?.baseAmount) || 0)) : 0;
-                const serverPrincipal = serverBaseAmount + serverOrder.itemsTotal;
-                const requiresGateway = isMandatoryMode || serverOrder.itemsTotal > 0;
+                const serverPrincipal = serverBaseAmount + serverOrder.itemsTotal + shippingCost;
+                const requiresGateway = isMandatoryMode || serverOrder.itemsTotal > 0 || shippingCost > 0;
 
-                let paymentSummary = { mode: formObj.payment?.mode || 'none', status: 'none' };
+                let paymentSummary = { mode: formObj.payment?.mode || 'none', status: 'none', shippingCost, shipping: shippingSummary };
                 if (requiresGateway && serverPrincipal > 0) {
                     if (!paymentOrderId) {
                         return res.status(402).json({ error: 'Formulir/item pilihan ini mewajibkan penyelesaian pembayaran QRIS Gateway terlebih dahulu.' });
@@ -3897,9 +3973,9 @@ ATURAN KETAT:
                     if (st !== 'paid' && st !== 'paid_fallback') {
                         return res.status(402).json({ error: 'Pembayaran belum terkonfirmasi lunas. Silakan selesaikan pembayaran QRIS atau gunakan verifikasi fallback.' });
                     }
-                    const paidPrincipal = (Number(pData.baseAmount) || 0) + (Number(pData.itemsTotal) || 0);
+                    const paidPrincipal = (Number(pData.baseAmount) || 0) + (Number(pData.itemsTotal) || 0) + (Number(pData.shippingCost) || 0);
                     if (paidPrincipal > 0 && paidPrincipal < serverPrincipal) {
-                        return res.status(402).json({ error: 'Nominal invoice QRIS belum sesuai dengan jumlah item terbaru. Silakan buat ulang tagihan QRIS.' });
+                        return res.status(402).json({ error: 'Nominal invoice QRIS belum sesuai dengan jumlah item & ongkir terbaru. Silakan buat ulang tagihan QRIS.' });
                     }
                     paymentSummary = {
                         mode: 'mandatory',
@@ -3907,6 +3983,8 @@ ATURAN KETAT:
                         status: st,
                         baseAmount: pData.baseAmount ?? serverBaseAmount,
                         itemsTotal: serverOrder.itemsTotal || pData.itemsTotal || 0,
+                        shippingCost: shippingCost || pData.shippingCost || 0,
+                        shipping: shippingSummary || pData.shipping || null,
                         lineItems: serverOrder.lineItems.length ? serverOrder.lineItems : (pData.lineItems || []),
                         adminFee: pData.adminFee || 0,
                         uniqueCode: pData.uniqueCode || 0,
@@ -3917,6 +3995,8 @@ ATURAN KETAT:
                     paymentSummary = {
                         mode: 'qr_umum',
                         fixedAmount: Number(formObj.payment?.fixedAmount) || 0,
+                        shippingCost,
+                        shipping: shippingSummary,
                         status: proofImage ? 'uploaded_optional' : 'optional_qr',
                         proofImage
                     };
@@ -3964,8 +4044,9 @@ ATURAN KETAT:
                     slug,
                     responderEmail,
                     deviceKey: deviceFingerprint,
-                    answers,
+                    answers: normalizedAnswers,
                     quantities,
+                    shipping: shippingSummary,
                     payment: paymentSummary,
                     quizResult,
                     submittedAtMs: Date.now(),
@@ -4348,7 +4429,7 @@ KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
                 const ALLOWED_TYPES = new Set([
                     'short_text', 'paragraph', 'multiple_choice', 'checkboxes', 'dropdown',
                     'linear_scale', 'multiple_choice_grid', 'checkbox_grid', 'date', 'time',
-                    'file_image', 'title_desc', 'image_block', 'video_block'
+                    'file_image', 'shipping_address', 'title_desc', 'image_block', 'video_block'
                 ]);
 
                 const stamp = Date.now().toString(36);
@@ -4422,7 +4503,12 @@ KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
                             videoUrl: t === 'video_block' ? String(it?.videoUrl || '').slice(0, 240) : '',
                             imageBase64: '',
                             points: Math.max(0, parseInt(it?.points, 10) || 0),
-                            correctAnswers: Array.isArray(it?.correctAnswers) ? it.correctAnswers.map(String) : []
+                            correctAnswers: Array.isArray(it?.correctAnswers) ? it.correctAnswers.map(String) : [],
+                            ...(t === 'shipping_address' ? {
+                                originLabel: 'Kab. Temanggung, Jawa Tengah',
+                                weightPerItemGram: Math.max(50, Math.min(5000, parseInt(it?.weightPerItemGram, 10) || 300)),
+                                couriers: ['jnt', 'jne']
+                            } : {})
                         };
                     });
                     return {

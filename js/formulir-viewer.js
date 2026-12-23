@@ -20,6 +20,14 @@ let paymentCountdownTimer = null;
 let optionalProofBase64 = '';
 let mandatoryProofBase64 = '';
 
+const wilayahCache = {
+    provinces: null,
+    regencies: new Map(),
+    districts: new Map()
+};
+const shippingRatesCache = new Map();
+const shippingRatesState = {};
+
 const FORM_QR_LOCK_PREFIX = 'cendekia_form_pending_v1:';
 
 function getFormBrowserSessionId() {
@@ -84,13 +92,255 @@ function formatRp(num) {
     return 'Rp ' + Math.round(Number(num) || 0).toLocaleString('id-ID');
 }
 
+function getTotalOrderedItemQty() {
+    let total = 0;
+    const sections = Array.isArray(formDoc?.sections) ? formDoc.sections : [];
+    for (const sec of sections) {
+        for (const item of (sec.items || [])) {
+            if (!item.enablePricing || !['multiple_choice', 'checkboxes', 'dropdown'].includes(item.type)) continue;
+            const opts = Array.isArray(item.options) ? item.options : [];
+            const val = answersState[item.id];
+            const selected = item.type === 'checkboxes'
+                ? (Array.isArray(val) ? val : [])
+                : (typeof val === 'string' && val ? [val] : []);
+            for (const selText of selected) {
+                const opt = opts.find(o => o.text === selText);
+                const unitPrice = Math.max(0, Math.round(Number(opt?.price) || 0));
+                if (unitPrice <= 0) continue;
+                const qty = item.enableQty
+                    ? Math.max(1, Math.min(99, parseInt(quantitiesState[item.id]?.[opt.text], 10) || 1))
+                    : 1;
+                total += qty;
+            }
+        }
+    }
+    return Math.max(1, total);
+}
+
+async function fetchWilayahClient(level, code = '') {
+    if (level === 'provinces' && Array.isArray(wilayahCache.provinces) && wilayahCache.provinces.length) {
+        return wilayahCache.provinces;
+    }
+    if (level === 'regencies' && wilayahCache.regencies.has(code)) {
+        return wilayahCache.regencies.get(code);
+    }
+    if (level === 'districts' && wilayahCache.districts.has(code)) {
+        return wilayahCache.districts.get(code);
+    }
+
+    const res = await fetch('/api/central', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'shipping-wilayah', level, code })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok || !Array.isArray(data.items)) {
+        throw new Error(data.error || 'Gagal memuat daftar wilayah.');
+    }
+    if (level === 'provinces') wilayahCache.provinces = data.items;
+    if (level === 'regencies') wilayahCache.regencies.set(code, data.items);
+    if (level === 'districts') wilayahCache.districts.set(code, data.items);
+    return data.items;
+}
+
+function getItemWeightInfo(item) {
+    const perItem = Math.max(50, Math.min(5000, Math.round(Number(item?.weightPerItemGram) || 300)));
+    const totalQty = getTotalOrderedItemQty();
+    const weightGram = totalQty * perItem;
+    const weightKg = Math.max(1, Math.ceil(weightGram / 1000));
+    return { perItem, totalQty, weightGram, weightKg };
+}
+
+function renderShippingCourierCards(item) {
+    const wrap = document.getElementById(`shipCourierWrap_${item.id}`);
+    const weightBadge = document.getElementById(`shipWeightBadge_${item.id}`);
+    const wInfo = getItemWeightInfo(item);
+    if (weightBadge) {
+        weightBadge.innerHTML = `<i class="fa-solid fa-weight-hanging"></i> ${wInfo.weightGram.toLocaleString('id-ID')} g (${wInfo.weightKg} kg)`;
+    }
+    if (!wrap) return;
+
+    const ans = (answersState[item.id] && typeof answersState[item.id] === 'object') ? answersState[item.id] : {};
+    const st = shippingRatesState[item.id] || {};
+
+    if (!ans.provinceCode || !ans.regencyCode) {
+        wrap.innerHTML = `
+            <div class="fm-courier-placeholder">
+                <i class="fa-solid fa-location-dot" style="color:#d97706;"></i>
+                Pilih <b>Provinsi</b> &amp; <b>Kabupaten/Kota</b> di atas untuk menghitung ongkir <b>J&amp;T Express</b> &amp; <b>JNE</b> secara otomatis.
+            </div>
+        `;
+        return;
+    }
+
+    if (st.loading) {
+        wrap.innerHTML = `
+            <div class="fm-courier-placeholder">
+                <i class="fa-solid fa-spinner fa-spin" style="color:#003366;"></i>
+                Menghitung tarif ongkir dari ${escHtml(item.originLabel || 'Kab. Temanggung, Jawa Tengah')}...
+            </div>
+        `;
+        return;
+    }
+
+    if (st.error) {
+        wrap.innerHTML = `
+            <div class="fm-courier-placeholder" style="border-color:#fca5a5; color:#b91c1c; background:#fef2f2;">
+                <i class="fa-solid fa-triangle-exclamation"></i> ${escHtml(st.error)}
+            </div>
+        `;
+        return;
+    }
+
+    const rates = Array.isArray(st.rates) ? st.rates : [];
+    if (!rates.length) {
+        wrap.innerHTML = `<div class="fm-courier-placeholder">Belum ada tarif kurir tersedia untuk wilayah ini.</div>`;
+        return;
+    }
+
+    wrap.innerHTML = rates.map(r => {
+        const isSel = ans.courier === r.courier;
+        const badgeCls = r.courier === 'jnt' ? 'fm-courier-badge-jnt' : 'fm-courier-badge-jne';
+        const shortTag = r.courier === 'jnt' ? 'J&T' : 'JNE';
+        return `
+            <label class="fm-courier-card ${isSel ? 'is-selected' : ''}" data-ship-card="${item.id}" data-courier-val="${escHtml(r.courier)}">
+                <input type="radio" name="ship_courier_${item.id}" data-ship-courier="${item.id}" value="${escHtml(r.courier)}" ${isSel ? 'checked' : ''} style="margin-top:3px; accent-color:var(--fm-theme);">
+                <div class="fm-courier-card-body">
+                    <div class="fm-courier-card-top">
+                        <span class="fm-courier-brand">
+                            <span class="fm-courier-pill ${badgeCls}">${shortTag}</span>
+                            <strong>${escHtml(r.name)}</strong>
+                            <span class="fm-courier-svc">${escHtml(r.service)}</span>
+                        </span>
+                        <strong class="fm-courier-price">${formatRp(r.cost)}</strong>
+                    </div>
+                    <div class="fm-courier-meta">
+                        <span><i class="fa-regular fa-clock"></i> Estimasi ${escHtml(r.etd)}</span>
+                        <span>&bull; ${r.weightKg} kg (${formatRp(r.ratePerKg)}/kg)</span>
+                    </div>
+                </div>
+            </label>
+        `;
+    }).join('');
+}
+
+function applyCourierSelectionToAnswer(item, rate) {
+    const cur = (answersState[item.id] && typeof answersState[item.id] === 'object') ? { ...answersState[item.id] } : {};
+    if (!rate) {
+        cur.courier = '';
+        cur.courierName = '';
+        cur.service = '';
+        cur.etd = '';
+        cur.shippingCost = 0;
+    } else {
+        cur.courier = rate.courier;
+        cur.courierName = rate.name;
+        cur.service = rate.service;
+        cur.etd = rate.etd;
+        cur.shippingCost = Math.max(0, Math.round(Number(rate.cost) || 0));
+        cur.weightKg = rate.weightKg;
+    }
+    answersState[item.id] = cur;
+}
+
+async function fetchShippingRatesClient(item, notifyUiChange = null) {
+    const ans = (answersState[item.id] && typeof answersState[item.id] === 'object') ? answersState[item.id] : {};
+    if (!ans.provinceCode || !ans.regencyCode) {
+        shippingRatesState[item.id] = { loading: false, error: '', rates: [] };
+        applyCourierSelectionToAnswer(item, null);
+        renderShippingCourierCards(item);
+        if (notifyUiChange) notifyUiChange();
+        return;
+    }
+
+    const wInfo = getItemWeightInfo(item);
+    const cacheKey = `${ans.provinceCode}|${ans.regencyCode}|${wInfo.weightGram}`;
+    const applyRatesPayload = (data) => {
+        shippingRatesState[item.id] = {
+            loading: false,
+            error: '',
+            origin: data.origin,
+            weightKg: data.weightKg,
+            weightGram: data.weightGram,
+            rates: data.rates || []
+        };
+        const rates = data.rates || [];
+        const curCourier = String(answersState[item.id]?.courier || '').toLowerCase();
+        const chosen = rates.find(r => r.courier === curCourier) || rates[0] || null;
+        if (chosen) {
+            answersState[item.id] = {
+                ...(answersState[item.id] || {}),
+                weightGram: data.weightGram,
+                weightKg: data.weightKg,
+                originLabel: data.origin
+            };
+            applyCourierSelectionToAnswer(item, chosen);
+        }
+        renderShippingCourierCards(item);
+        if (notifyUiChange) notifyUiChange();
+    };
+
+    if (shippingRatesCache.has(cacheKey)) {
+        applyRatesPayload(shippingRatesCache.get(cacheKey));
+        return;
+    }
+
+    shippingRatesState[item.id] = { loading: true, error: '', rates: [] };
+    renderShippingCourierCards(item);
+
+    try {
+        const res = await fetch('/api/central', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                action: 'shipping-rates',
+                provinceCode: ans.provinceCode,
+                provinceName: ans.provinceName || '',
+                regencyCode: ans.regencyCode,
+                regencyName: ans.regencyName || '',
+                districtName: ans.districtName || '',
+                weightGram: wInfo.weightGram,
+                couriers: Array.isArray(item.couriers) && item.couriers.length ? item.couriers : ['jnt', 'jne']
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Gagal menghitung ongkir.');
+        shippingRatesCache.set(cacheKey, data);
+        // Pastikan user belum mengganti kota saat request berlangsung
+        if (answersState[item.id]?.regencyCode === ans.regencyCode) {
+            applyRatesPayload(data);
+        }
+    } catch (err) {
+        shippingRatesState[item.id] = { loading: false, error: err.message, rates: [] };
+        renderShippingCourierCards(item);
+        if (notifyUiChange) notifyUiChange();
+    }
+}
+
 function computeClientOrderSummary() {
     const lineItems = [];
     let itemsTotal = 0;
+    let shippingCost = 0;
+    let shippingInfo = null;
     const sections = Array.isArray(formDoc?.sections) ? formDoc.sections : [];
 
     for (const sec of sections) {
         for (const item of (sec.items || [])) {
+            if (!shippingInfo && item.type === 'shipping_address') {
+                const ans = (answersState[item.id] && typeof answersState[item.id] === 'object') ? answersState[item.id] : null;
+                if (ans && Number(ans.shippingCost) > 0) {
+                    shippingCost = Math.max(0, Math.round(Number(ans.shippingCost) || 0));
+                    shippingInfo = {
+                        courier: ans.courier || '',
+                        courierName: ans.courierName || '',
+                        service: ans.service || '',
+                        etd: ans.etd || '',
+                        regencyName: ans.regencyName || '',
+                        weightKg: Number(ans.weightKg) || getItemWeightInfo(item).weightKg,
+                        cost: shippingCost
+                    };
+                }
+            }
             if (!item.enablePricing || !['multiple_choice', 'checkboxes', 'dropdown'].includes(item.type)) continue;
             const opts = Array.isArray(item.options) ? item.options : [];
             const val = answersState[item.id];
@@ -121,7 +371,7 @@ function computeClientOrderSummary() {
 
     const isMandatoryMode = formDoc?.payment?.mode === 'mandatory';
     const fixedBaseAmount = isMandatoryMode ? Math.max(0, Math.round(Number(formDoc?.payment?.baseAmount) || 0)) : 0;
-    const rawSubtotal = fixedBaseAmount + itemsTotal;
+    const rawSubtotal = fixedBaseAmount + itemsTotal + shippingCost;
     const fMode = formDoc?.payment?.adminFeeMode || 'auto';
     const fVal = Number(formDoc?.payment?.adminFeeValue) || 0;
     const adminFee = rawSubtotal <= 0
@@ -134,9 +384,11 @@ function computeClientOrderSummary() {
         lineItems,
         itemsTotal,
         fixedBaseAmount,
+        shippingCost,
+        shippingInfo,
         adminFee,
         subtotal: rawSubtotal + adminFee,
-        needsGateway: isMandatoryMode || itemsTotal > 0
+        needsGateway: isMandatoryMode || itemsTotal > 0 || shippingCost > 0
     };
 }
 
@@ -520,6 +772,12 @@ function syncDynamicOrderUi() {
                             <b>${formatRp(li.lineTotal)}</b>
                         </div>
                     `).join('')}
+                    ${summary.shippingCost > 0 ? `
+                        <div style="display:flex; justify-content:space-between; gap:8px; color:#0369a1;">
+                            <span><i class="fa-solid fa-truck-fast"></i> Ongkir ${escHtml(summary.shippingInfo?.courierName || '')}${summary.shippingInfo?.service ? ' ' + escHtml(summary.shippingInfo.service) : ''}${summary.shippingInfo?.regencyName ? ` (${escHtml(summary.shippingInfo.regencyName)}, ${summary.shippingInfo.weightKg || 1} kg)` : ''}</span>
+                            <b>+ ${formatRp(summary.shippingCost)}</b>
+                        </div>
+                    ` : ''}
                     ${summary.adminFee > 0 ? `<div style="display:flex; justify-content:space-between; color:#b45309;"><span>Biaya Admin:</span><b>+ ${formatRp(summary.adminFee)}</b></div>` : ''}
                     <div style="display:flex; justify-content:space-between; border-top:1px dashed #cbd5e1; margin-top:4px; padding-top:6px;">
                         <span>Subtotal (+ kode unik 3 digit saat QR muncul):</span><strong>${formatRp(summary.subtotal)}</strong>
@@ -811,6 +1069,56 @@ function renderQuestionForRespondent(item) {
         inputHtml = `<input type="date" class="fm-input" data-q-id="${item.id}" value="${escHtml(val || '')}" style="max-width:240px;">`;
     } else if (item.type === 'time') {
         inputHtml = `<input type="time" class="fm-input" data-q-id="${item.id}" value="${escHtml(val || '')}" style="max-width:200px;">`;
+    } else if (item.type === 'shipping_address') {
+        const cur = (typeof val === 'object' && val) ? val : {};
+        const wInfo = getItemWeightInfo(item);
+        const originLabel = item.originLabel || 'Kab. Temanggung, Jawa Tengah';
+        inputHtml = `
+            <div class="fm-shipping-box" data-ship-box="${item.id}">
+                <div class="fm-shipping-origin-bar">
+                    <span><i class="fa-solid fa-store" style="color:#003366;"></i> Dikirim dari: <strong>${escHtml(originLabel)}</strong></span>
+                    <span class="fm-ship-weight-pill" id="shipWeightBadge_${item.id}"><i class="fa-solid fa-weight-hanging"></i> ${wInfo.weightGram.toLocaleString('id-ID')} g (${wInfo.weightKg} kg)</span>
+                </div>
+
+                <div class="fm-row-2" style="margin-bottom:10px;">
+                    <div>
+                        <label class="fm-field-label">Provinsi ${reqStar}</label>
+                        <select class="fm-select" data-ship-prov="${item.id}">
+                            <option value="">${cur.provinceName ? escHtml(cur.provinceName) : '-- Memuat Provinsi --'}</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="fm-field-label">Kabupaten / Kota ${reqStar}</label>
+                        <select class="fm-select" data-ship-reg="${item.id}" ${cur.provinceCode ? '' : 'disabled'}>
+                            <option value="">${cur.regencyName ? escHtml(cur.regencyName) : '-- Pilih Provinsi Dahulu --'}</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="fm-row-2" style="margin-bottom:10px;">
+                    <div>
+                        <label class="fm-field-label">Kecamatan ${reqStar}</label>
+                        <select class="fm-select" data-ship-dist="${item.id}" ${cur.regencyCode ? '' : 'disabled'}>
+                            <option value="">${cur.districtName ? escHtml(cur.districtName) : '-- Pilih Kab/Kota Dahulu --'}</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="fm-field-label">Kode Pos (Opsional)</label>
+                        <input type="text" inputmode="numeric" maxlength="5" class="fm-input" data-ship-postal="${item.id}" value="${escHtml(cur.postalCode || '')}" placeholder="Contoh: 56252">
+                    </div>
+                </div>
+
+                <div style="margin-bottom:12px;">
+                    <label class="fm-field-label">Detail Alamat (Jalan, No. Rumah, RT/RW, Dusun/Kelurahan, Patokan) ${reqStar}</label>
+                    <textarea class="fm-textarea" rows="2" data-ship-detail="${item.id}" placeholder="Contoh: Dusun Delok RT 002 RW 004, Kedu (depan masjid)">${escHtml(cur.detailAddress || '')}</textarea>
+                </div>
+
+                <div>
+                    <label class="fm-field-label"><i class="fa-solid fa-truck-fast" style="color:#d97706;"></i> Pilih Kurir Pengiriman (Otomatis) ${reqStar}</label>
+                    <div id="shipCourierWrap_${item.id}" class="fm-courier-grid"></div>
+                </div>
+            </div>
+        `;
     } else if (item.type === 'file_image') {
         inputHtml = `
             <label class="fm-image-dropzone" style="display:block;">
@@ -861,6 +1169,13 @@ function validateSection(sec, items) {
                     return `Kisi "${item.title}" wajib diisi di setiap baris.`;
                 }
                 if (Object.keys(map).length === 0) return `Pertanyaan wajib: "${item.title}" belum diisi.`;
+            } else if (item.type === 'shipping_address') {
+                const s = (val && typeof val === 'object') ? val : {};
+                if (!s.provinceCode) return `Pilih Provinsi pada "${item.title}".`;
+                if (!s.regencyCode) return `Pilih Kabupaten/Kota pada "${item.title}".`;
+                if (!s.districtCode) return `Pilih Kecamatan pada "${item.title}".`;
+                if (!String(s.detailAddress || '').trim()) return `Lengkapi Detail Alamat (jalan/RT/RW/patokan) pada "${item.title}".`;
+                if (!s.courier || !(Number(s.shippingCost) > 0)) return `Pilih kurir pengiriman (J&T Express / JNE) pada "${item.title}".`;
             } else if (val === undefined || val === null || String(val).trim() === '') {
                 return `Pertanyaan wajib: "${item.title}" belum diisi.`;
             }
@@ -946,6 +1261,195 @@ function bindViewerSectionEvents(sec, items) {
         });
     };
 
+    const refreshAllShippingRatesForCurrentSection = () => {
+        const shipItems = items.filter(x => x.type === 'shipping_address');
+        if (!shipItems.length) return;
+        for (const sItem of shipItems) {
+            fetchShippingRatesClient(sItem, invalidateUnpaidOrder);
+        }
+    };
+
+    const fillSelectOptions = (selEl, list, selectedCode, placeholder) => {
+        if (!selEl) return;
+        selEl.innerHTML = `<option value="">${escHtml(placeholder)}</option>` +
+            list.map(x => `<option value="${escHtml(x.code)}" data-name="${escHtml(x.name)}" ${String(x.code) === String(selectedCode) ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
+    };
+
+    const hydrateShippingItem = async (sItem) => {
+        const provSel = root.querySelector(`[data-ship-prov="${sItem.id}"]`);
+        const regSel = root.querySelector(`[data-ship-reg="${sItem.id}"]`);
+        const distSel = root.querySelector(`[data-ship-dist="${sItem.id}"]`);
+        const cur = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? { ...answersState[sItem.id] } : {};
+
+        renderShippingCourierCards(sItem);
+
+        if (provSel) {
+            try {
+                const provs = await fetchWilayahClient('provinces');
+                fillSelectOptions(provSel, provs, cur.provinceCode || '', '-- Pilih Provinsi --');
+                provSel.disabled = false;
+            } catch (err) {
+                provSel.innerHTML = `<option value="">Gagal memuat provinsi</option>`;
+            }
+        }
+
+        if (cur.provinceCode && regSel) {
+            regSel.disabled = true;
+            regSel.innerHTML = `<option value="">Memuat Kab/Kota...</option>`;
+            try {
+                const regs = await fetchWilayahClient('regencies', cur.provinceCode);
+                fillSelectOptions(regSel, regs, cur.regencyCode || '', '-- Pilih Kabupaten / Kota --');
+                regSel.disabled = false;
+            } catch (_) {
+                regSel.innerHTML = `<option value="">Gagal memuat Kab/Kota</option>`;
+                regSel.disabled = false;
+            }
+        }
+
+        if (cur.regencyCode && distSel) {
+            distSel.disabled = true;
+            distSel.innerHTML = `<option value="">Memuat Kecamatan...</option>`;
+            try {
+                const dists = await fetchWilayahClient('districts', cur.regencyCode);
+                fillSelectOptions(distSel, dists, cur.districtCode || '', '-- Pilih Kecamatan --');
+                distSel.disabled = false;
+            } catch (_) {
+                distSel.innerHTML = `<option value="">Gagal memuat Kecamatan</option>`;
+                distSel.disabled = false;
+            }
+        }
+
+        if (cur.provinceCode && cur.regencyCode) {
+            await fetchShippingRatesClient(sItem, () => syncDynamicOrderUi());
+        }
+    };
+
+    items.filter(x => x.type === 'shipping_address').forEach(sItem => {
+        const provSel = root.querySelector(`[data-ship-prov="${sItem.id}"]`);
+        const regSel = root.querySelector(`[data-ship-reg="${sItem.id}"]`);
+        const distSel = root.querySelector(`[data-ship-dist="${sItem.id}"]`);
+        const postalInp = root.querySelector(`[data-ship-postal="${sItem.id}"]`);
+        const detailInp = root.querySelector(`[data-ship-detail="${sItem.id}"]`);
+        const courierWrap = document.getElementById(`shipCourierWrap_${sItem.id}`);
+
+        provSel?.addEventListener('change', async () => {
+            const pCode = provSel.value;
+            const pName = provSel.options[provSel.selectedIndex]?.dataset?.name || '';
+            const prev = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? answersState[sItem.id] : {};
+            answersState[sItem.id] = {
+                ...prev,
+                provinceCode: pCode,
+                provinceName: pName,
+                regencyCode: '',
+                regencyName: '',
+                districtCode: '',
+                districtName: '',
+                courier: '',
+                courierName: '',
+                service: '',
+                etd: '',
+                shippingCost: 0
+            };
+            if (distSel) {
+                distSel.innerHTML = `<option value="">-- Pilih Kab/Kota Dahulu --</option>`;
+                distSel.disabled = true;
+            }
+            shippingRatesState[sItem.id] = { loading: false, error: '', rates: [] };
+            renderShippingCourierCards(sItem);
+            invalidateUnpaidOrder();
+
+            if (!pCode || !regSel) {
+                if (regSel) {
+                    regSel.innerHTML = `<option value="">-- Pilih Provinsi Dahulu --</option>`;
+                    regSel.disabled = true;
+                }
+                return;
+            }
+
+            regSel.disabled = true;
+            regSel.innerHTML = `<option value="">Memuat Kab/Kota...</option>`;
+            try {
+                const regs = await fetchWilayahClient('regencies', pCode);
+                fillSelectOptions(regSel, regs, '', '-- Pilih Kabupaten / Kota --');
+                regSel.disabled = false;
+            } catch (err) {
+                regSel.innerHTML = `<option value="">Gagal memuat Kab/Kota</option>`;
+                regSel.disabled = false;
+            }
+        });
+
+        regSel?.addEventListener('change', async () => {
+            const rCode = regSel.value;
+            const rName = regSel.options[regSel.selectedIndex]?.dataset?.name || '';
+            const prev = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? answersState[sItem.id] : {};
+            answersState[sItem.id] = {
+                ...prev,
+                regencyCode: rCode,
+                regencyName: rName,
+                districtCode: '',
+                districtName: ''
+            };
+            if (rCode) {
+                if (distSel) {
+                    distSel.disabled = true;
+                    distSel.innerHTML = `<option value="">Memuat Kecamatan...</option>`;
+                }
+                fetchWilayahClient('districts', rCode)
+                    .then(dists => {
+                        if (answersState[sItem.id]?.regencyCode !== rCode) return;
+                        fillSelectOptions(distSel, dists, '', '-- Pilih Kecamatan --');
+                        if (distSel) distSel.disabled = false;
+                    })
+                    .catch(() => {
+                        if (distSel) {
+                            distSel.innerHTML = `<option value="">Gagal memuat Kecamatan</option>`;
+                            distSel.disabled = false;
+                        }
+                    });
+            } else if (distSel) {
+                distSel.innerHTML = `<option value="">-- Pilih Kab/Kota Dahulu --</option>`;
+                distSel.disabled = true;
+            }
+            await fetchShippingRatesClient(sItem, invalidateUnpaidOrder);
+        });
+
+        distSel?.addEventListener('change', () => {
+            const dCode = distSel.value;
+            const dName = distSel.options[distSel.selectedIndex]?.dataset?.name || '';
+            const prev = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? answersState[sItem.id] : {};
+            answersState[sItem.id] = { ...prev, districtCode: dCode, districtName: dName };
+            invalidateUnpaidOrder();
+        });
+
+        postalInp?.addEventListener('input', () => {
+            const clean = postalInp.value.replace(/[^0-9]/g, '').slice(0, 5);
+            if (postalInp.value !== clean) postalInp.value = clean;
+            const prev = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? answersState[sItem.id] : {};
+            answersState[sItem.id] = { ...prev, postalCode: clean };
+        });
+
+        detailInp?.addEventListener('input', () => {
+            const prev = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? answersState[sItem.id] : {};
+            answersState[sItem.id] = { ...prev, detailAddress: detailInp.value };
+        });
+
+        courierWrap?.addEventListener('change', (e) => {
+            const radio = e.target;
+            if (!radio || radio.dataset.shipCourier !== sItem.id) return;
+            const chosenCourier = radio.value;
+            const rates = shippingRatesState[sItem.id]?.rates || [];
+            const rate = rates.find(r => r.courier === chosenCourier);
+            if (!rate) return;
+            applyCourierSelectionToAnswer(sItem, rate);
+            courierWrap.querySelectorAll('.fm-courier-card').forEach(card => {
+                card.classList.toggle('is-selected', card.dataset.courierVal === chosenCourier);
+            });
+            invalidateUnpaidOrder();
+        });
+
+        hydrateShippingItem(sItem);
+    });
+
     root.querySelectorAll('[data-q-id]').forEach(el => {
         el.addEventListener('input', () => {
             answersState[el.dataset.qId] = el.value;
@@ -955,6 +1459,7 @@ function bindViewerSectionEvents(sec, items) {
         el.addEventListener('change', () => {
             answersState[el.dataset.qId] = el.value;
             syncItemQtyBars(el.dataset.qId);
+            refreshAllShippingRatesForCurrentSection();
             invalidateUnpaidOrder();
         });
     });
@@ -971,6 +1476,7 @@ function bindViewerSectionEvents(sec, items) {
                 else answersState[qId] = list;
             }
             syncItemQtyBars(qId);
+            refreshAllShippingRatesForCurrentSection();
             invalidateUnpaidOrder();
         });
     });
@@ -986,6 +1492,7 @@ function bindViewerSectionEvents(sec, items) {
             : `[data-qty-bar="${qId}::${CSS.escape(optKey)}"] input[data-qty-input]`;
         const inpEl = root.querySelector(inpSelector);
         if (inpEl) inpEl.value = cleanQty;
+        refreshAllShippingRatesForCurrentSection();
         invalidateUnpaidOrder();
     };
 
@@ -1215,6 +1722,7 @@ async function openMandatoryPaymentPanel(orderSummary, restoredInv = null) {
                 <div style="background:#ffffff; border-radius:12px; padding:12px; border:1px solid #e2e8f0; font-size:0.82rem; margin-bottom:14px;">
                     ${Number(inv.baseAmount) > 0 ? `<div style="display:flex; justify-content:space-between;"><span>Harga Dasar Formulir:</span><strong>${formatRp(inv.baseAmount)}</strong></div>` : ''}
                     ${lineItems.map(li => `<div style="display:flex; justify-content:space-between; gap:8px;"><span>${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}):</span><strong>${formatRp(li.lineTotal)}</strong></div>`).join('')}
+                    ${Number(inv.shippingCost) > 0 ? `<div style="display:flex; justify-content:space-between; gap:8px; color:#0369a1;"><span><i class="fa-solid fa-truck-fast"></i> Ongkir ${escHtml(inv.shipping?.courierName || '')}${inv.shipping?.service ? ' ' + escHtml(inv.shipping.service) : ''}${inv.shipping?.weightKg ? ` (${inv.shipping.weightKg} kg)` : ''}:</span><strong>+ ${formatRp(inv.shippingCost)}</strong></div>` : ''}
                     ${Number(inv.adminFee) > 0 ? `<div style="display:flex; justify-content:space-between; color:#b45309;"><span>Biaya Admin Sistem:</span><strong>+ ${formatRp(inv.adminFee)}</strong></div>` : ''}
                     <div style="display:flex; justify-content:space-between; color:#0284c7;"><span>Kode Unik Verifikasi:</span><strong>+ ${formatRp(inv.uniqueCode)}</strong></div>
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-top:1.5px dashed #cbd5e1; margin-top:8px; padding-top:8px;">
@@ -1439,9 +1947,10 @@ function renderSuccessScreen(resData) {
         </div>
     ` : '';
 
-    const receiptItemsHtml = (pay && Array.isArray(pay.lineItems) && pay.lineItems.length)
+    const receiptItemsHtml = (pay && ((Array.isArray(pay.lineItems) && pay.lineItems.length) || Number(pay.shippingCost) > 0))
         ? `<div style="margin-top:6px; padding-top:6px; border-top:1px dashed #86efac;">
-               ${pay.lineItems.map(li => `<div>&bull; ${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}) = <b>${formatRp(li.lineTotal)}</b></div>`).join('')}
+               ${(pay.lineItems || []).map(li => `<div>&bull; ${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}) = <b>${formatRp(li.lineTotal)}</b></div>`).join('')}
+               ${Number(pay.shippingCost) > 0 ? `<div>&bull; Ongkir ${escHtml(pay.shipping?.courierName || '')}${pay.shipping?.service ? ' ' + escHtml(pay.shipping.service) : ''} (${pay.shipping?.weightKg || 1} kg) = <b>${formatRp(pay.shippingCost)}</b></div>` : ''}
            </div>`
         : '';
 

@@ -6,6 +6,7 @@
    POST /api/qris?action=webhook           -> didaftarkan di dashboard Kaskuy */
 import crypto from 'crypto';
 import admin from 'firebase-admin';
+import { computeFormShippingServer } from './_shipping.js';
 
 let db = null;
 let TS = null, FV = null;
@@ -1532,6 +1533,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
   let formCustomQr = null;
   let lineItems = [];
   let itemsTotal = 0;
+  let shippingCost = 0;
+  let shippingMeta = null;
 
   // Prioritaskan nominal & harga item otoritatif dari Firestore formulir
   let fData = null;
@@ -1553,6 +1556,27 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
       const computed = computeServerFormItems(fData, body.answers, body.quantities);
       lineItems = computed.lineItems;
       itemsTotal = computed.itemsTotal;
+
+      const shipCalc = computeFormShippingServer(fData, body.answers, body.quantities);
+      if (shipCalc.hasShippingQuestion) {
+        if (shipCalc.required && !shipCalc.isComplete) {
+          return res.status(400).json({ error: 'Lengkapi Provinsi, Kabupaten/Kota, Kecamatan, Detail Alamat, dan pilih kurir pengiriman (J&T / JNE) terlebih dahulu.' });
+        }
+        shippingCost = shipCalc.shippingCost || 0;
+        shippingMeta = {
+          courier: shipCalc.courier,
+          courierName: shipCalc.courierName,
+          service: shipCalc.service,
+          etd: shipCalc.etd,
+          weightKg: shipCalc.weightKg,
+          weightGram: shipCalc.weightGram,
+          originLabel: shipCalc.originLabel,
+          destinationLabel: shipCalc.destinationLabel,
+          fullAddress: shipCalc.fullAddress,
+          cost: shippingCost
+        };
+      }
+
       if (fData.payment?.mode === 'mandatory') {
         baseAmount = Math.max(0, Math.round(Number(fData.payment.baseAmount) || 0));
         adminFeeMode = fData.payment.adminFeeMode || 'auto';
@@ -1569,13 +1593,15 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     baseAmount = Math.max(1000, baseAmount);
   }
 
-  const principalAmount = baseAmount + itemsTotal;
+  const principalAmount = baseAmount + itemsTotal + shippingCost;
   if (principalAmount <= 0) {
     return res.json({
       ok: true,
       freeOrder: true,
       baseAmount: 0,
       itemsTotal: 0,
+      shippingCost: 0,
+      shipping: null,
       lineItems: [],
       adminFee: 0,
       subtotal: 0,
@@ -1635,6 +1661,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
         gatewayId: existingFormOrder.gatewayId,
         baseAmount: existingFormOrder.baseAmount || 0,
         itemsTotal: existingFormOrder.itemsTotal || 0,
+        shippingCost: existingFormOrder.shippingCost || 0,
+        shipping: existingFormOrder.shipping || shippingMeta,
         lineItems: existingFormOrder.lineItems || lineItems,
         adminFee: existingFormOrder.adminFee || 0,
         subtotal: existingFormOrder.subtotal || 0,
@@ -1674,6 +1702,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
               gatewayId: existingFormOrder.gatewayId,
               baseAmount: existingFormOrder.baseAmount || 0,
               itemsTotal: existingFormOrder.itemsTotal || 0,
+              shippingCost: existingFormOrder.shippingCost || 0,
+              shipping: existingFormOrder.shipping || shippingMeta,
               lineItems: existingFormOrder.lineItems || lineItems,
               adminFee: existingFormOrder.adminFee || 0,
               subtotal: existingFormOrder.subtotal || 0,
@@ -1703,6 +1733,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
           gatewayId: existingFormOrder.gatewayId,
           baseAmount: existingFormOrder.baseAmount || 0,
           itemsTotal: existingFormOrder.itemsTotal || 0,
+          shippingCost: existingFormOrder.shippingCost || 0,
+          shipping: existingFormOrder.shipping || shippingMeta,
           lineItems: existingFormOrder.lineItems || lineItems,
           adminFee: existingFormOrder.adminFee || 0,
           subtotal: existingFormOrder.subtotal || 0,
@@ -1785,6 +1817,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     formTitle,
     baseAmount,
     itemsTotal,
+    shippingCost,
+    shipping: shippingMeta,
     lineItems,
     adminFee,
     subtotal,
@@ -1825,13 +1859,15 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
         payerName: responderName,
         payerEmail: responderEmail,
         payerUid: String(body.uid || ''),
-        baseAmount: baseAmount + itemsTotal,
+        baseAmount: baseAmount + itemsTotal + shippingCost,
         adminFee,
         uniqueCode,
         expectedAmount: inv.amount,
         receivedAmount: 0,
         deltaAmount: 0,
         amount: inv.amount,
+        shippingCost,
+        shipping: shippingMeta,
         lineItems,
         label: auditLabel,
         slug,
@@ -1844,7 +1880,7 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
       }, {
         status: 'pending',
         title: 'Tagihan Formulir QRIS Diterbitkan',
-        detail: `Tagihan ${auditLabel} total ${formatRpServer(inv.amount)} (pokok ${formatRpServer(baseAmount + itemsTotal)}, admin ${formatRpServer(adminFee)}, kode unik Rp ${uniqueCode}) atas nama ${responderName}.`,
+        detail: `Tagihan ${auditLabel} total ${formatRpServer(inv.amount)} (pokok ${formatRpServer(baseAmount + itemsTotal)}${shippingCost > 0 ? `, ongkir ${formatRpServer(shippingCost)} via ${shippingMeta?.courierName || ''}` : ''}, admin ${formatRpServer(adminFee)}, kode unik Rp ${uniqueCode}) atas nama ${responderName}.`,
         expectedAmount: inv.amount,
         receivedAmount: 0,
         actor: 'Sistem Formulir Cendekia'
@@ -1868,6 +1904,8 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
     gatewayId: inv.gatewayId,
     baseAmount,
     itemsTotal,
+    shippingCost,
+    shipping: shippingMeta,
     lineItems,
     adminFee,
     subtotal,
@@ -2057,7 +2095,7 @@ async function handleFallbackFormPayment(req, res, raw) {
         gatewayId: existing?.gatewayId || '',
         payerName: fbName,
         payerEmail: fbEmail,
-        baseAmount: (existing?.baseAmount || 0) + (existing?.itemsTotal || 0),
+        baseAmount: (existing?.baseAmount || 0) + (existing?.itemsTotal || 0) + (existing?.shippingCost || 0),
         adminFee: existing?.adminFee || 0,
         uniqueCode: existing?.uniqueCode || 0,
         expectedAmount: existing?.expectedAmount || fbAmount,

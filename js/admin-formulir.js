@@ -20,6 +20,7 @@ const QUESTION_TYPES = [
     { value: 'date', label: 'Tanggal', icon: 'fa-calendar-day' },
     { value: 'time', label: 'Waktu', icon: 'fa-clock' },
     { value: 'file_image', label: 'Upload Gambar (Base64)', icon: 'fa-image' },
+    { value: 'shipping_address', label: 'Alamat & Ongkir (J&T / JNE)', icon: 'fa-truck-fast' },
     { value: 'title_desc', label: 'Judul & Deskripsi', icon: 'fa-heading' },
     { value: 'image_block', label: 'Blok Gambar (Base64)', icon: 'fa-photo-film' },
     { value: 'video_block', label: 'Video YouTube', icon: 'fa-brands fa-youtube' }
@@ -1447,6 +1448,19 @@ function renderItemCard(item, sec, iIdx, multiSec, sectionJumpOptionsHtml) {
                 <span>${item.type === 'date' ? 'Pemilih Tanggal (Hari / Bulan / Tahun)' : 'Pemilih Waktu (Jam : Menit)'}</span>
             </div>
         `;
+    } else if (item.type === 'shipping_address') {
+        const wGram = Math.max(50, Math.min(5000, parseInt(item.weightPerItemGram, 10) || 300));
+        bodyEditor = `
+            <div style="padding:11px 12px; background:#eff6ff; border:1.5px dashed #93c5fd; border-radius:10px; font-size:0.78rem; color:#1e3a8a;">
+                <div style="font-weight:700; margin-bottom:4px;"><i class="fa-solid fa-truck-fast"></i> Alamat Wilayah Otomatis (Shopee-style) &amp; Ongkir J&amp;T / JNE</div>
+                <div style="color:#334155; margin-bottom:8px;">Dropdown berjenjang Provinsi &rarr; Kab/Kota &rarr; Kecamatan + kurir <b>J&amp;T Express (EZ)</b> &amp; <b>JNE (REG)</b> dari <b>${escHtml(item.originLabel || 'Kab. Temanggung, Jawa Tengah')}</b>. Ongkir otomatis masuk ke total tagihan QRIS.</div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <label class="fm-field-label" style="margin:0;">Berat per item/buku (gram):</label>
+                    <input type="number" class="fm-input" min="50" max="5000" step="50" data-item-field="weightPerItemGram" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${wGram}" style="width:110px; padding:5px 8px; background:#fff;">
+                    <span style="font-size:0.72rem; color:#475569;">(pembulatan per kg, min. 1 kg)</span>
+                </div>
+            </div>
+        `;
     } else if (item.type === 'file_image') {
         bodyEditor = `
             <div style="padding:10px 12px; background:#f8fafc; border:1.5px dashed #cbd5e1; border-radius:10px; font-size:0.78rem; color:#475569;">
@@ -1879,6 +1893,11 @@ function summarizeQuestionFrequencies(q) {
             rawList.push(val.join(', '));
         } else if ((q.type === 'multiple_choice_grid' || q.type === 'checkbox_grid') && typeof val === 'object') {
             rawList.push(JSON.stringify(val));
+        } else if (q.type === 'shipping_address' && val && typeof val === 'object') {
+            const label = formatAnswerCellText(val);
+            const courierKey = val.courierName ? `${val.courierName}${val.service ? ' ' + val.service : ''}` : (val.regencyName || label);
+            if (courierKey) counts.set(courierKey, (counts.get(courierKey) || 0) + 1);
+            if (label) rawList.push(label);
         } else {
             const k = String(val);
             counts.set(k, (counts.get(k) || 0) + 1);
@@ -2050,10 +2069,11 @@ function renderIndividualView() {
     const r = currentResponses[activeIndividualIdx];
     const qs = getAllQuestions(activeForm);
 
-    const payLineItemsHtml = (Array.isArray(r.payment?.lineItems) && r.payment.lineItems.length)
+    const payLineItemsHtml = (Array.isArray(r.payment?.lineItems) && r.payment.lineItems.length) || Number(r.payment?.shippingCost) > 0
         ? `<div style="margin-top:6px; padding:6px 8px; background:#ffffff; border-radius:8px; border:1px solid #e2e8f0;">
-               <div style="font-weight:700; color:#003366; margin-bottom:2px;">Rincian Item Dibeli:</div>
-               ${r.payment.lineItems.map(li => `<div>&bull; ${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}) = <b>${formatRp(li.lineTotal)}</b></div>`).join('')}
+               <div style="font-weight:700; color:#003366; margin-bottom:2px;">Rincian Item &amp; Pengiriman:</div>
+               ${(r.payment.lineItems || []).map(li => `<div>&bull; ${escHtml(li.itemName)} (${li.qty}x @ ${formatRp(li.unitPrice)}) = <b>${formatRp(li.lineTotal)}</b></div>`).join('')}
+               ${Number(r.payment?.shippingCost) > 0 ? `<div>&bull; Ongkir ${escHtml(r.payment.shipping?.courierName || '')}${r.payment.shipping?.service ? ' ' + escHtml(r.payment.shipping.service) : ''}${r.payment.shipping?.weightKg ? ` (${r.payment.shipping.weightKg} kg)` : ''} = <b>${formatRp(r.payment.shippingCost)}</b></div>` : ''}
            </div>`
         : '';
 
@@ -2061,7 +2081,7 @@ function renderIndividualView() {
         <div style="margin:10px 0; padding:10px 12px; border-radius:10px; background:${['paid','paid_fallback'].includes(String(r.payment.status).toLowerCase()) ? '#ecfdf5' : '#fffbeb'}; border:1px solid #cbd5e1; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
             <div style="font-size:0.78rem; width:100%;">
                 <b>Pembayaran Gateway:</b> <code>${escHtml(r.payment.orderId || '-')}</code> &bull;
-                Total: <b>${formatRp(r.payment.totalAmount)}</b> (Pokok/Item ${formatRp((Number(r.payment.baseAmount) || 0) + (Number(r.payment.itemsTotal) || 0))} + Admin ${formatRp(r.payment.adminFee)}) &bull;
+                Total: <b>${formatRp(r.payment.totalAmount)}</b> (Pokok/Item ${formatRp((Number(r.payment.baseAmount) || 0) + (Number(r.payment.itemsTotal) || 0))}${Number(r.payment.shippingCost) > 0 ? ` + Ongkir ${formatRp(r.payment.shippingCost)}` : ''} + Admin ${formatRp(r.payment.adminFee)}) &bull;
                 Status: <strong style="text-transform:uppercase;">${escHtml(r.payment.status)}</strong>
                 ${payLineItemsHtml}
                 ${r.payment.proofImage ? `<div style="margin-top:6px;"><img src="${r.payment.proofImage}" style="max-height:110px; border-radius:6px; border:1px solid #cbd5e1;"></div>` : ''}
@@ -2102,6 +2122,7 @@ function renderIndividualView() {
                 const v = r.answers?.[q.id];
                 let disp = '<span style="color:#94a3b8; font-style:italic;">(Tidak dijawab)</span>';
                 if (Array.isArray(v)) disp = escHtml(v.join(', '));
+                else if (v && typeof v === 'object' && ('provinceName' in v || 'formattedText' in v)) disp = escHtml(formatAnswerCellText(v));
                 else if (typeof v === 'object' && v) disp = escHtml(Object.entries(v).map(([rk, rv]) => `${rk}: ${Array.isArray(rv) ? rv.join(', ') : rv}`).join(' | '));
                 else if (typeof v === 'string' && v.startsWith('data:image/')) disp = `<img src="${v}" style="max-width:260px; border-radius:10px; border:1px solid #cbd5e1; margin-top:4px;">`;
                 else if (v !== undefined && v !== '') disp = escHtml(String(v));
@@ -2141,7 +2162,23 @@ function renderIndividualView() {
 function formatAnswerCellText(val) {
     if (val === undefined || val === null || val === '') return '';
     if (Array.isArray(val)) return val.join(', ');
-    if (typeof val === 'object') return Object.entries(val).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join('; ');
+    if (typeof val === 'object') {
+        if (val.formattedText) return String(val.formattedText);
+        if ('provinceName' in val || 'regencyName' in val || 'detailAddress' in val) {
+            const addrParts = [
+                String(val.detailAddress || '').trim(),
+                val.districtName ? (String(val.districtName).toLowerCase().startsWith('kec') ? val.districtName : `Kec. ${val.districtName}`) : '',
+                val.regencyName || '',
+                [val.provinceName || '', val.postalCode || ''].filter(Boolean).join(' ')
+            ].filter(Boolean);
+            const addrStr = addrParts.join(', ');
+            if (val.courierName && Number(val.shippingCost) > 0) {
+                return `${addrStr} | Kurir: ${val.courierName}${val.service ? ' ' + val.service : ''}${val.weightKg ? ` (${val.weightKg} kg)` : ''} — Ongkir ${formatRp(val.shippingCost)}`;
+            }
+            return addrStr;
+        }
+        return Object.entries(val).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join('; ');
+    }
     if (typeof val === 'string' && val.startsWith('data:image/')) return `[Gambar Base64 (${Math.round(val.length / 1024)} KB)]`;
     return String(val);
 }
@@ -2164,6 +2201,11 @@ function exportResponsesExcel() {
             row['Item Dibeli'] = Array.isArray(r.payment?.lineItems) && r.payment.lineItems.length
                 ? r.payment.lineItems.map(li => `${li.itemName} (${li.qty}x @${li.unitPrice})`).join('; ')
                 : '';
+            row['Ongkir'] = r.payment?.shippingCost || 0;
+            row['Kurir'] = r.payment?.shipping?.courierName
+                ? `${r.payment.shipping.courierName}${r.payment.shipping.service ? ' ' + r.payment.shipping.service : ''} (${r.payment.shipping.weightKg || 1} kg)`
+                : '';
+            row['Tujuan Kirim'] = r.payment?.shipping?.destinationLabel || '';
             row['Biaya Admin'] = r.payment?.adminFee || 0;
             row['Total Bayar'] = r.payment?.totalAmount || 0;
             row['Status Bayar'] = r.payment?.status || '';
@@ -2223,7 +2265,10 @@ function exportResponsesTxt() {
             const itemsTxt = Array.isArray(r.payment.lineItems) && r.payment.lineItems.length
                 ? ` | Item: ${r.payment.lineItems.map(li => `${li.itemName} (${li.qty}x)`).join(', ')}`
                 : '';
-            lines.push(`  Pembayaran: ${r.payment.orderId} | ${formatRp(r.payment.totalAmount)} | ${r.payment.status}${itemsTxt}`);
+            const shipTxt = Number(r.payment.shippingCost) > 0
+                ? ` | Ongkir: ${r.payment.shipping?.courierName || ''} ${formatRp(r.payment.shippingCost)}`
+                : '';
+            lines.push(`  Pembayaran: ${r.payment.orderId} | ${formatRp(r.payment.totalAmount)} | ${r.payment.status}${itemsTxt}${shipTxt}`);
         }
         qs.forEach((q, qi) => {
             lines.push(`  ${qi + 1}. ${q.title}: ${formatAnswerCellText(r.answers?.[q.id]) || '-'}`);
@@ -2793,7 +2838,11 @@ function bindEvents() {
             } else if (t.dataset.itemField && t.dataset.secId && t.dataset.itemId) {
                 const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
                 const item = sec?.items.find(i => i.id === t.dataset.itemId);
-                if (item) item[t.dataset.itemField] = t.dataset.itemField === 'points' ? (Number(t.value) || 0) : t.value;
+                if (item) {
+                    if (t.dataset.itemField === 'points') item[t.dataset.itemField] = Number(t.value) || 0;
+                    else if (t.dataset.itemField === 'weightPerItemGram') item[t.dataset.itemField] = Math.max(50, Math.min(5000, parseInt(t.value, 10) || 300));
+                    else item[t.dataset.itemField] = t.value;
+                }
             } else if (t.dataset.optText) {
                 const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
                 const item = sec?.items.find(i => i.id === t.dataset.itemId);
@@ -2833,6 +2882,11 @@ function bindEvents() {
                     if (['multiple_choice_grid', 'checkbox_grid'].includes(t.value)) {
                         item.gridRows = item.gridRows || ['Baris 1', 'Baris 2'];
                         item.gridCols = item.gridCols || ['Kolom 1', 'Kolom 2', 'Kolom 3'];
+                    }
+                    if (t.value === 'shipping_address') {
+                        item.originLabel = item.originLabel || 'Kab. Temanggung, Jawa Tengah';
+                        item.weightPerItemGram = Math.max(50, Math.min(5000, parseInt(item.weightPerItemGram, 10) || 300));
+                        item.couriers = ['jnt', 'jne'];
                     }
                     renderSectionsBuilder();
                 }
