@@ -113,7 +113,7 @@ export function buildDocDef(data, opts = {}) {
 
     const pasal8 = skema.key === 'gratis'
         ? pasal(8, 'CAPAIAN PENJUALAN', null, [
-            'Penulis wajib memastikan Buku terjual sekurang-kurangnya 3 (tiga) eksemplar atau senilai akumulasi penjualan Rp 250.000,00 (dua ratus lima puluh ribu rupiah) dalam jangka waktu 6 (enam) bulan sejak tanggal terbit Buku.',
+            'Penulis wajib memastikan Buku terjual sekurang-kurangnya 3 (tiga) eksemplar atau senilai akumulasi penjualan Rp 250.000,00 (dua ratus lima puluh ribu rupiah) dalam jangka waktu maksimal 2 (dua) bulan sejak tanggal terbit Buku.',
             'Apabila capaian pada ayat (1) tidak terpenuhi, PARA PIHAK akan bermusyawarah untuk menentukan langkah lanjutan, termasuk namun tidak terbatas pada perpanjangan waktu, penyesuaian skema, atau pengenaan biaya penerbitan setara Klasifikasi Reguler.',
             'Pencapaian target penjualan dihitung berdasarkan data penjualan resmi yang dikelola oleh Penerbit.'
         ])
