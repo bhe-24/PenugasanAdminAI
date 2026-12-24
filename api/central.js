@@ -4757,6 +4757,123 @@ ${blurb || judul}
                 });
             }
 
+            // ---------------------------------------------------------
+            // [PENERBITAN] AI JADWAL MINGGUAN & 7 POSTER UMUM PENERBITAN
+            // ---------------------------------------------------------
+            case 'penerbitan-ai-poster-plan': {
+                await verifyAdminCaller(req);
+                const mode = payload.mode === 'single' ? 'single' : 'schedule';
+                const weekStart = String(payload.weekStart || new Date().toISOString().slice(0, 10)).trim().slice(0, 16);
+                const frequency = String(payload.frequency || 'every_2_days').trim();
+                const focusTopic = String(payload.focusTopic || 'Terbit Gratis & Pendampingan HKI DJKI').trim().slice(0, 200);
+                const weeklyUpdates = String(payload.weeklyUpdates || '').trim().slice(0, 1200);
+                const userPrompt = String(payload.prompt || '').trim().slice(0, 1200);
+                const requestedType = String(payload.posterType || 'paket_terbit').trim();
+                const recentTopics = Array.isArray(payload.recentTopics) ? payload.recentTopics.map(x => String(x).slice(0, 100)).slice(0, 15) : [];
+                const catalogTitles = Array.isArray(payload.catalogTitles) ? payload.catalogTitles.map(x => String(x).slice(0, 100)).slice(0, 12) : [];
+
+                const countMap = {
+                    once_week: 1,
+                    every_3_days: 3,
+                    every_2_days: 4,
+                    full_7_types: 7
+                };
+                const targetCount = countMap[frequency] || 4;
+
+                const ALLOWED_POSTER_TYPES = [
+                    'paket_terbit', 'alur_4_tahap', 'informasi_penting',
+                    'kutipan_karya', 'tips_literasi', 'promo_katalog', 'open_submission'
+                ];
+                const ALLOWED_ADDONS = [
+                    'cover', 'hkiBadge', 'stages4', 'benefitsChips', 'pricePromo',
+                    'quote', 'deadline', 'qrOrder', 'waShopee', 'swipeBadge'
+                ];
+
+                const sysPrompt = `Kamu adalah Strategist Konten & Redaktur Media Sosial resmi "PT Cendekia Aksara Edukasi" (Penerbit Cendekia Aksara).
+KNOWLEDGE BASE WAJIB (HARUS 100% AKURAT — DILARANG MENGARANG):
+- Fokus utama: Program **Terbit Gratis** (skema piutang Rp 0 biaya di awal; perusahaan menanggung biaya produksi maks. Rp 250.000; penulis membantu pelunasan dengan menjual min. 3 eksemplar / menutup dana maks. Rp 250.000 dalam 1–2 bulan).
+- **Terbit Reguler**: Rp 250.000 dibayar di awal, penulis langsung mendapat eksemplar cetak.
+- **Terbit Ekspres**: biaya lebih tinggi daripada Reguler, proses penerbitan & cetak lebih cepat (prioritas).
+- **Benefit resmi**: **QRCBN** (PERHATIAN KERAS: JANGAN menulis "ISBN gratis" atau menjanjikan ISBN karena layanan saat ini menggunakan QRCBN resmi!), Sertifikat Buku Resmi, Sertifikat Penulis Resmi, Editing, Proofreading, Layouting, Publikasi.
+- **Program Promosi 4 Tahap**: (1) Praproduksi (Poster Segera Terbit saat naskah & cover diterima), (2) Produksi (Poster Open Pre-Order hingga percetakan), (3) Pascaproduksi (Poster Intip Layout usai masa PO), (4) Hasil Akhir (Video sinematik hasil cetak buku sebagai media promosi).
+- **Program Tambahan Terbatas**: Pendampingan pengajuan **Sertifikasi Hak Cipta (HKI) di DJKI**.
+- Kontak resmi: WA Redaksi 08895615630 | Website: www.edu-cendekia.my.id.
+- Jenis poster umum yang tersedia (posterType): ${ALLOWED_POSTER_TYPES.join(', ')}.
+- Add-on yang tersedia (recommendedAddons): ${ALLOWED_ADDONS.join(', ')}.
+- Palet warna yang tersedia (paletteId): cendekia-navy, sage-botanical, cream-espresso, warm-peach, blush-rose, terracotta-sand, lavender-mist, editorial-noir.
+
+FORMAT POIN SLIDE:
+- Setiap elemen slide1Points / slide2Points berupa string singkat dan padat (maks 95 karakter). Boleh pakai pemisah "JUDUL SINGKAT | Penjelasan ringkas" untuk Slide 1 paket/alur.
+- Setiap postingan wajib terasa segar (angle informasi baru), rapi, persuasif, dan ramah dibaca di Instagram Feed & Story.`;
+
+                const usrPrompt = mode === 'single'
+                    ? `Buat 1 konten poster umum bertipe "${requestedType}".
+Instruksi admin: "${userPrompt || focusTopic}"
+Update terbaru minggu ini: "${weeklyUpdates || 'Tekankan transparansi Terbit Gratis (piutang Rp0 awal, min 3 eks 1-2 bulan), QRCBN resmi, 4 tahap promosi, dan kuota terbatas HKI DJKI.'}"
+Judul katalog tersedia: ${catalogTitles.join(', ') || '-'}
+
+Keluarkan HANYA JSON murni tanpa markdown:
+{"post":{"posterType":"${requestedType}","badgeText":"...","headline":"...","subheadline":"...","slide1Points":["..."],"slide2Title":"...","slide2Points":["..."],"quoteText":"...","deadlineText":"...","priceNormal":250000,"pricePromo":0,"promoLabel":"BIAYA AWAL","recommendedAddons":["benefitsChips","hkiBadge","waShopee","swipeBadge"],"paletteId":"cendekia-navy","caption":"...","hashtags":"#PenerbitCendekiaAksara #TerbitGratis #QRCBN #LiterasiIndonesia"}}`
+                    : `Susun jadwal konten mingguan sebanyak TEPAT ${targetCount} postingan mulai tanggal ${weekStart}.
+Fokus utama minggu ini: "${focusTopic}"
+Update / info baru minggu ini yang WAJIB diolah ke dalam jadwal: "${weeklyUpdates || 'Pembaruan kuota Terbit Gratis, penegasan QRCBN resmi, alur 4 tahap promosi, dan pembukaan pendampingan HKI DJKI.'}"
+Judul buku di katalog: ${catalogTitles.join(', ') || '-'}
+Hindari mengulang headline sebelumnya ini: ${recentTopics.join(' | ') || '-'}
+
+Keluarkan HANYA JSON murni tanpa markdown:
+{"scheduleTitle":"...","weeklyAngle":"...","posts":[{"dayLabel":"Senin","dateStr":"${weekStart}","posterType":"paket_terbit","badgeText":"...","headline":"...","subheadline":"...","slide1Points":["..."],"slide2Title":"...","slide2Points":["..."],"quoteText":"...","deadlineText":"...","priceNormal":250000,"pricePromo":0,"promoLabel":"BIAYA AWAL","recommendedAddons":["benefitsChips","hkiBadge","waShopee","swipeBadge"],"paletteId":"cendekia-navy","caption":"...","hashtags":"#PenerbitCendekiaAksara #TerbitGratis #QRCBN #LiterasiIndonesia"}]}`;
+
+                let rawAi = '';
+                try {
+                    rawAi = await generateWithFallback(sysPrompt, usrPrompt, 0.5, true, true);
+                } catch (_) {
+                    rawAi = await generateWithFallback(sysPrompt, usrPrompt, 0.5, true, false);
+                }
+                const parsed = extractJSON(rawAi);
+                if (!parsed || typeof parsed !== 'object') {
+                    return res.status(500).json({ error: 'AI belum menghasilkan format jadwal JSON yang valid. Silakan coba lagi.' });
+                }
+
+                const normPost = (item, fallbackType = 'paket_terbit') => {
+                    const pType = ALLOWED_POSTER_TYPES.includes(item?.posterType) ? item.posterType : fallbackType;
+                    const recAddons = Array.isArray(item?.recommendedAddons)
+                        ? item.recommendedAddons.filter(a => ALLOWED_ADDONS.includes(a))
+                        : ['benefitsChips', 'waShopee', 'swipeBadge'];
+                    return {
+                        dayLabel: String(item?.dayLabel || '').slice(0, 40),
+                        dateStr: String(item?.dateStr || weekStart).slice(0, 20),
+                        posterType: pType,
+                        badgeText: String(item?.badgeText || 'INFO PENERBITAN').slice(0, 48),
+                        headline: String(item?.headline || 'Terbit Gratis di Cendekia Aksara').slice(0, 120),
+                        subheadline: String(item?.subheadline || '').slice(0, 220),
+                        slide1Points: (Array.isArray(item?.slide1Points) ? item.slide1Points : []).map(x => String(x).slice(0, 140)).filter(Boolean).slice(0, 4),
+                        slide2Title: String(item?.slide2Title || 'Rincian Lengkap').slice(0, 100),
+                        slide2Points: (Array.isArray(item?.slide2Points) ? item.slide2Points : []).map(x => String(x).slice(0, 140)).filter(Boolean).slice(0, 4),
+                        quoteText: String(item?.quoteText || '').slice(0, 220),
+                        deadlineText: String(item?.deadlineText || '').slice(0, 80),
+                        priceNormal: Math.max(0, Math.round(Number(item?.priceNormal) || 0)),
+                        pricePromo: Math.max(0, Math.round(Number(item?.pricePromo) || 0)),
+                        promoLabel: String(item?.promoLabel || 'PROMO').slice(0, 32),
+                        recommendedAddons: recAddons,
+                        paletteId: String(item?.paletteId || 'cendekia-navy').slice(0, 40),
+                        caption: String(item?.caption || '').slice(0, 1800),
+                        hashtags: String(item?.hashtags || '#PenerbitCendekiaAksara #TerbitGratis #QRCBN #LiterasiIndonesia').slice(0, 180),
+                        posted: false
+                    };
+                };
+
+                if (mode === 'single') {
+                    return res.status(200).json({ ok: true, post: normPost(parsed.post || parsed, requestedType) });
+                }
+                const rawPosts = Array.isArray(parsed.posts) ? parsed.posts : [];
+                return res.status(200).json({
+                    ok: true,
+                    scheduleTitle: String(parsed.scheduleTitle || `Jadwal Konten Minggu ${weekStart}`).slice(0, 120),
+                    weeklyAngle: String(parsed.weeklyAngle || focusTopic).slice(0, 240),
+                    posts: rawPosts.map((it, idx) => normPost(it, ALLOWED_POSTER_TYPES[idx % ALLOWED_POSTER_TYPES.length]))
+                });
+            }
+
             default:
                 return res.status(404).json({ error: `Action '${action}' tidak dikenali oleh sistem API Central.` });
         }

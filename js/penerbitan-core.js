@@ -20,7 +20,9 @@ import {
 export const COLLECTIONS = {
     catalog: 'publishing_catalog',
     posters: 'publishing_posters',
-    certificates: 'publishing_certificates'
+    certificates: 'publishing_certificates',
+    generalPosters: 'publishing_general_posters',
+    posterSchedules: 'publishing_poster_schedules'
 };
 
 export const LOCAL_LOGO_PATH = '/img/icon-512x512.png';
@@ -667,7 +669,7 @@ ${tags}`;
 /* ============================================================
    CANVAS UTILS (COVER FIT, ROUNDED RECT, WORD WRAP)
    ============================================================ */
-function roundedRectPath(ctx, x, y, w, h, r) {
+export function roundedRectPath(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
     ctx.moveTo(x + rad, y);
@@ -678,7 +680,7 @@ function roundedRectPath(ctx, x, y, w, h, r) {
     ctx.closePath();
 }
 
-function drawImageCoverFit(ctx, img, x, y, w, h, alignY = 0.5) {
+export function drawImageCoverFit(ctx, img, x, y, w, h, alignY = 0.5) {
     if (!img) return;
     const imgRatio = img.width / Math.max(img.height, 1);
     const boxRatio = w / Math.max(h, 1);
@@ -693,7 +695,7 @@ function drawImageCoverFit(ctx, img, x, y, w, h, alignY = 0.5) {
     ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
 }
 
-function wrapTextLines(ctx, text, maxWidth) {
+export function wrapTextLines(ctx, text, maxWidth) {
     const paragraphs = String(text || '').split(/\r?\n/);
     const lines = [];
     for (const para of paragraphs) {
@@ -740,7 +742,7 @@ function drawBookPlaceholder(ctx, x, y, w, h, title = 'Upload Cover', author = '
     }
 }
 
-function truncateLineToWidth(ctx, text, maxWidth) {
+export function truncateLineToWidth(ctx, text, maxWidth) {
     const str = String(text || '');
     if (ctx.measureText(str).width <= maxWidth) return str;
     let out = str;
@@ -758,6 +760,7 @@ const HD_MAX_CANVAS_PIXELS = 16000000;
 const HD_MAX_CANVAS_SIDE = 8192;
 export const CANVAS_BASE_SIZE = {
     poster: { w: 1080, h: 1350 },
+    story: { w: 1080, h: 1920 },
     formal: { w: 1240, h: 1754 },
     nonformal: { w: 1600, h: 1131 }
 };
@@ -782,7 +785,7 @@ function installShadowScaling(ctx, scale) {
     });
 }
 
-function setupScaledCanvas(canvas, baseW, baseH, renderScale = 1) {
+export function setupScaledCanvas(canvas, baseW, baseH, renderScale = 1) {
     const s = Math.max(1, Number(renderScale) || 1);
     canvas.width = Math.round(baseW * s);
     canvas.height = Math.round(baseH * s);
@@ -827,7 +830,7 @@ export function downloadCanvasHd(canvas, filename, type = 'image/png', quality =
 /* ============================================================
    ORNAMEN RESMI SERTIFIKAT (GUILLOCHÉ, BATIK, SEGEL, MIKROTEKS)
    ============================================================ */
-function colorWithAlpha(color, alpha) {
+export function colorWithAlpha(color, alpha) {
     const c = String(color || '').trim();
     let m = c.match(/^#([0-9a-f]{3})$/i);
     if (m) {
@@ -867,7 +870,7 @@ function strokeSpiral(ctx, cx, cy, radius, startRad, turns = 1.4, dir = 1) {
     ctx.stroke();
 }
 
-function drawGuillocheRosette(ctx, cx, cy, opts = {}) {
+export function drawGuillocheRosette(ctx, cx, cy, opts = {}) {
     const {
         radius = 100, innerRadius = 30, petals = 16, strands = 8, layers = 2,
         color = 'rgba(180,146,76,0.55)', lineWidth = 0.7
@@ -975,7 +978,7 @@ function drawKawungMotif(ctx, cx, cy, size, opts = {}) {
     ctx.restore();
 }
 
-function drawKawungPattern(ctx, x, y, w, h, gap, opts = {}) {
+export function drawKawungPattern(ctx, x, y, w, h, gap, opts = {}) {
     const size = gap * 0.72;
     ctx.save();
     ctx.beginPath();
@@ -1368,6 +1371,165 @@ function drawSecurityWaveField(ctx, x, y, w, h, opts = {}) {
     ctx.restore();
 }
 
+export function isHardcoverBook(jenisCover) {
+    return /hard\s*-?\s*cover|hardboard|\bhard\b/i.test(String(jenisCover || ''));
+}
+
+export function drawPhysicalBookMockup(ctx, x, y, w, h, img, cfg = {}, authorDisplay = '', opts = {}) {
+    const hard = opts.isHardcover !== undefined ? Boolean(opts.isHardcover) : isHardcoverBook(cfg?.jenisCover);
+    const alignY = opts.alignY ?? 0.5;
+    const shadowBlur = opts.shadowBlur ?? (hard ? 46 : 38);
+    const shadowOffsetX = opts.shadowOffsetX ?? -10;
+    const shadowOffsetY = opts.shadowOffsetY ?? (hard ? 22 : 16);
+    const title = cfg?.judul || 'Upload Cover';
+
+    ctx.save();
+    if (hard) {
+        // Hardcover: casing board kaku belakang + blok kertas 3D + front board tegas + French-joint hinge groove
+        const overhangR = Math.max(10, Math.round(w * 0.032));
+        const overhangB = Math.max(8, Math.round(h * 0.017));
+        const leafInsetR = Math.max(3, Math.round(overhangR * 0.22));
+        const leafInsetB = Math.max(3, Math.round(overhangB * 0.30));
+
+        // 1. Bayangan berat casing keras
+        ctx.save();
+        ctx.shadowColor = 'rgba(15, 23, 42, 0.36)';
+        ctx.shadowBlur = shadowBlur;
+        ctx.shadowOffsetX = shadowOffsetX;
+        ctx.shadowOffsetY = shadowOffsetY;
+        roundedRectPath(ctx, x - 3, y - 2, w + overhangR + 3, h + overhangB + 2, 4);
+        ctx.fillStyle = '#0f172a';
+        ctx.fill();
+        ctx.restore();
+
+        // 2. Papan belakang hardcover gelap menonjol (rigid overhang board)
+        const boardGrad = ctx.createLinearGradient(x + w, y, x + w + overhangR, y + h + overhangB);
+        boardGrad.addColorStop(0, '#1e293b');
+        boardGrad.addColorStop(0.55, '#0f172a');
+        boardGrad.addColorStop(1, '#020617');
+        roundedRectPath(ctx, x - 2, y - 2, w + overhangR + 2, h + overhangB + 2, 4);
+        ctx.fillStyle = boardGrad;
+        ctx.fill();
+
+        // 3. Blok kertas krem tebal (3D page block) di antara papan depan & belakang
+        const px = x + w - 2;
+        const py = y + 3;
+        const pw = Math.max(6, overhangR - leafInsetR + 1);
+        const ph = h + overhangB - leafInsetB - 4;
+        const pageRightGrad = ctx.createLinearGradient(px, 0, px + pw, 0);
+        pageRightGrad.addColorStop(0, '#e8e0cf');
+        pageRightGrad.addColorStop(0.5, '#f6f1e4');
+        pageRightGrad.addColorStop(1, '#d3c9b4');
+        ctx.fillStyle = pageRightGrad;
+        ctx.fillRect(px, py, pw, ph);
+
+        // Blok kertas bawah
+        const bx = x + 6;
+        const by = y + h - 2;
+        const bw = w + pw - 8;
+        const bh = Math.max(5, overhangB - leafInsetB + 1);
+        const pageBotGrad = ctx.createLinearGradient(0, by, 0, by + bh);
+        pageBotGrad.addColorStop(0, '#d8cfb9');
+        pageBotGrad.addColorStop(0.55, '#f5f0e2');
+        pageBotGrad.addColorStop(1, '#c9bea7');
+        ctx.fillStyle = pageBotGrad;
+        ctx.fillRect(bx, by, bw, bh);
+
+        // Garis serat lembaran kertas halus
+        ctx.save();
+        ctx.strokeStyle = 'rgba(100, 88, 66, 0.24)';
+        ctx.lineWidth = 0.9;
+        for (let lx = px + 2.5; lx < px + pw - 1; lx += 2.6) {
+            ctx.beginPath();
+            ctx.moveTo(lx, py + 2);
+            ctx.lineTo(lx, py + ph - 2);
+            ctx.stroke();
+        }
+        for (let ly = by + 2; ly < by + bh - 1; ly += 2.2) {
+            ctx.beginPath();
+            ctx.moveTo(bx + 2, ly);
+            ctx.lineTo(bx + bw - 2, ly);
+            ctx.stroke();
+        }
+        ctx.restore();
+
+        // 4. Papan depan cover (front hardboard) tegas
+        ctx.save();
+        roundedRectPath(ctx, x, y, w, h, 3);
+        ctx.clip();
+        if (img) {
+            drawImageCoverFit(ctx, img, x, y, w, h, alignY);
+        } else {
+            drawBookPlaceholder(ctx, x, y, w, h, title, authorDisplay);
+        }
+
+        // Efek punggung kaku kiri + French-joint hinge groove khas Hardcover
+        const spineW = Math.max(10, w * 0.032);
+        const spineGrad = ctx.createLinearGradient(x, 0, x + spineW, 0);
+        spineGrad.addColorStop(0, 'rgba(0,0,0,0.42)');
+        spineGrad.addColorStop(0.45, 'rgba(255,255,255,0.22)');
+        spineGrad.addColorStop(1, 'rgba(0,0,0,0.18)');
+        ctx.fillStyle = spineGrad;
+        ctx.fillRect(x, y, spineW, h);
+
+        const grooveX = x + Math.max(22, w * 0.068);
+        const grooveGrad = ctx.createLinearGradient(grooveX - 6, 0, grooveX + 10, 0);
+        grooveGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        grooveGrad.addColorStop(0.32, 'rgba(0,0,0,0.34)');
+        grooveGrad.addColorStop(0.50, 'rgba(0,0,0,0.52)');
+        grooveGrad.addColorStop(0.68, 'rgba(255,255,255,0.34)');
+        grooveGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = grooveGrad;
+        ctx.fillRect(grooveX - 6, y, 16, h);
+
+        // Kilau bevel laminasi papan keras di tepi atas & kanan
+        ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(x + 1, y + h - 1);
+        ctx.lineTo(x + 1, y + 1);
+        ctx.lineTo(x + w - 1, y + 1);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(15,23,42,0.40)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x + w - 1, y + 1);
+        ctx.lineTo(x + w - 1, y + h - 1);
+        ctx.lineTo(x + 1, y + h - 1);
+        ctx.stroke();
+        ctx.restore();
+
+        // Rim tipis di sekeliling papan depan
+        roundedRectPath(ctx, x, y, w, h, 3);
+        ctx.strokeStyle = 'rgba(15,23,42,0.28)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+    } else {
+        // Softcover: ramping, tipis, lipatan lentur halus
+        ctx.save();
+        ctx.shadowColor = 'rgba(15, 23, 42, 0.25)';
+        ctx.shadowBlur = shadowBlur;
+        ctx.shadowOffsetX = shadowOffsetX;
+        ctx.shadowOffsetY = shadowOffsetY;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x, y, w, h);
+        ctx.restore();
+
+        // Sisi tipis lembaran kertas kanan
+        ctx.fillStyle = '#ede7d9';
+        ctx.fillRect(x + w, y + 2, 3, h - 3);
+
+        if (img) {
+            drawImageCoverFit(ctx, img, x, y, w, h, alignY);
+        } else {
+            drawBookPlaceholder(ctx, x, y, w, h, title, authorDisplay);
+        }
+        drawBookSpineCrease(ctx, x, y, w, h);
+    }
+    ctx.restore();
+}
+
 function drawBookSpineCrease(ctx, x, y, w, h) {
     ctx.save();
     const spine = ctx.createLinearGradient(x, y, x + Math.max(18, w * 0.08), y);
@@ -1380,8 +1542,8 @@ function drawBookSpineCrease(ctx, x, y, w, h) {
     ctx.restore();
 }
 
-function drawMinimalPosterHeader(ctx, palette, logoImg, rightBadgeText = '') {
-    const cx = 76, cy = 72;
+export function drawMinimalPosterHeader(ctx, palette, logoImg, rightBadgeText = '', headerY = 72) {
+    const cx = 76, cy = headerY;
     const dark = isDarkPalette(palette);
     ctx.save();
     ctx.fillStyle = '#ffffff';
@@ -1429,7 +1591,7 @@ function drawMinimalPosterHeader(ctx, palette, logoImg, rightBadgeText = '') {
     ctx.restore();
 }
 
-function drawMinimalPosterFooter(ctx, palette, align = 'right') {
+export function drawMinimalPosterFooter(ctx, palette, align = 'right', footerY = 1306) {
     ctx.save();
     ctx.fillStyle = palette.muted;
     ctx.globalAlpha = 0.85;
@@ -1437,10 +1599,10 @@ function drawMinimalPosterFooter(ctx, palette, align = 'right') {
     ctx.textBaseline = 'alphabetic';
     if (align === 'left') {
         ctx.textAlign = 'left';
-        ctx.fillText('www.edu-cendekia.my.id', 68, 1306);
+        ctx.fillText('www.edu-cendekia.my.id', 68, footerY);
     } else {
         ctx.textAlign = 'right';
-        ctx.fillText('www.edu-cendekia.my.id', 1012, 1306);
+        ctx.fillText('www.edu-cendekia.my.id', 1012, footerY);
     }
     ctx.restore();
 }
@@ -1458,7 +1620,7 @@ function drawDotGrid(ctx, startX, startY, cols, rows, gap, radius, color) {
     ctx.restore();
 }
 
-function isDarkPalette(palette) {
+export function isDarkPalette(palette) {
     const hex = String(palette?.bg || '#ffffff').replace('#', '');
     if (hex.length !== 6) return false;
     const r = parseInt(hex.slice(0, 2), 16);
@@ -1467,7 +1629,7 @@ function isDarkPalette(palette) {
     return (0.299 * r + 0.587 * g + 0.114 * b) < 110;
 }
 
-function drawGlassPanel(ctx, x, y, w, h, r = 18, dark = false, opts = {}) {
+export function drawGlassPanel(ctx, x, y, w, h, r = 18, dark = false, opts = {}) {
     ctx.save();
     ctx.shadowColor = opts.shadowColor || (dark ? 'rgba(0,0,0,0.32)' : 'rgba(15, 23, 42, 0.11)');
     ctx.shadowBlur = opts.shadowBlur ?? 22;
@@ -1502,7 +1664,7 @@ function drawGlassPanel(ctx, x, y, w, h, r = 18, dark = false, opts = {}) {
     ctx.restore();
 }
 
-function drawGlassPill(ctx, x, y, text, palette, opts = {}) {
+export function drawGlassPill(ctx, x, y, text, palette, opts = {}) {
     const dark = isDarkPalette(palette);
     const font = opts.font || '800 16px "Plus Jakarta Sans", sans-serif';
     const padX = opts.padX ?? 18;
@@ -1591,7 +1753,7 @@ function drawAutoFitAuthorGlass(ctx, x, y, maxW, tagline, authorDisplay, palette
     return { x: drawX, y, width: boxW, height: boxH };
 }
 
-function drawShopeeIcon(ctx, x, y, size = 44) {
+export function drawShopeeIcon(ctx, x, y, size = 44) {
     ctx.save();
     ctx.translate(x, y);
     const s = size;
@@ -1616,7 +1778,7 @@ function drawShopeeIcon(ctx, x, y, size = 44) {
     ctx.restore();
 }
 
-function drawWhatsAppIcon(ctx, x, y, size = 44) {
+export function drawWhatsAppIcon(ctx, x, y, size = 44) {
     ctx.save();
     const cx = x + size / 2;
     const cy = y + size / 2;
@@ -1642,7 +1804,7 @@ function drawWhatsAppIcon(ctx, x, y, size = 44) {
     ctx.restore();
 }
 
-function drawWebIcon(ctx, x, y, size = 44, color = '#003366') {
+export function drawWebIcon(ctx, x, y, size = 44, color = '#003366') {
     ctx.save();
     const cx = x + size / 2;
     const cy = y + size / 2;
@@ -1754,34 +1916,42 @@ function drawOpenBookSpreadMockup(ctx, cx, cy, pageW, pageH, angleDeg, leftImg, 
     ctx.translate(cx, cy);
     ctx.rotate((angleDeg * Math.PI) / 180);
 
-    const coverPadX = 14;
-    const coverPadY = 12;
+    const hard = isHardcoverBook(cfg?.jenisCover);
+    const coverPadX = hard ? 24 : 14;
+    const coverPadY = hard ? 18 : 12;
     const totalCoverW = pageW * 2 + coverPadX * 2;
     const totalCoverH = pageH + coverPadY * 2;
 
     // 1. Bayangan buku terbuka jatuh di permukaan
     ctx.save();
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
-    ctx.shadowBlur = 46;
+    ctx.shadowColor = hard ? 'rgba(15, 23, 42, 0.38)' : 'rgba(15, 23, 42, 0.28)';
+    ctx.shadowBlur = hard ? 54 : 46;
     ctx.shadowOffsetX = 10;
-    ctx.shadowOffsetY = 26;
-    roundedRectPath(ctx, -totalCoverW / 2, -totalCoverH / 2, totalCoverW, totalCoverH, 10);
-    ctx.fillStyle = palette.ribbonBg || '#334155';
+    ctx.shadowOffsetY = hard ? 30 : 26;
+    roundedRectPath(ctx, -totalCoverW / 2, -totalCoverH / 2, totalCoverW, totalCoverH, hard ? 6 : 10);
+    ctx.fillStyle = hard ? '#162033' : (palette.ribbonBg || '#334155');
     ctx.fill();
     ctx.restore();
 
-    // Rim gelap tipis di luar sampul
+    // Rim gelap tegas / bevel papan keras bila Hardcover
     ctx.save();
-    roundedRectPath(ctx, -totalCoverW / 2, -totalCoverH / 2, totalCoverW, totalCoverH, 10);
-    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    roundedRectPath(ctx, -totalCoverW / 2, -totalCoverH / 2, totalCoverW, totalCoverH, hard ? 6 : 10);
+    ctx.fillStyle = hard ? 'rgba(0,0,0,0.38)' : 'rgba(0,0,0,0.22)';
     ctx.fill();
+    if (hard) {
+        ctx.strokeStyle = 'rgba(212,175,55,0.45)';
+        ctx.lineWidth = 2;
+        roundedRectPath(ctx, -totalCoverW / 2 + 5, -totalCoverH / 2 + 5, totalCoverW - 10, totalCoverH - 10, 4);
+        ctx.stroke();
+    }
     ctx.restore();
 
     // 2. Tumpukan kertas kiri-kanan-bawah (efek tebal novel fisik)
-    const stackColors = ['#dcd5c7', '#e8e2d6', '#f2ede2'];
+    const stackColors = hard ? ['#c8bfaa', '#d8d0be', '#e7e0d2', '#f3eee3'] : ['#dcd5c7', '#e8e2d6', '#f2ede2'];
     stackColors.forEach((col, i) => {
-        const inset = (2 - i) * 3;
-        const bottomDrop = (3 - i) * 2.5;
+        const idxRev = stackColors.length - 1 - i;
+        const inset = idxRev * (hard ? 3.5 : 3);
+        const bottomDrop = (stackColors.length - i) * (hard ? 2.9 : 2.5);
         ctx.fillStyle = col;
         ctx.fillRect(-pageW - inset, -pageH / 2 + 2, pageW * 2 + inset * 2, pageH + bottomDrop);
     });
@@ -1973,21 +2143,14 @@ export function drawPosterPraproduksi(canvas, cfg = {}, assets = {}) {
     // 2. Header resmi: logo + PT Cendekia Aksara Edukasi + glass pill kanan
     drawMinimalPosterHeader(ctx, p, assets.logoImg, 'SEGERA TERBIT');
 
-    // 3. Cover Buku — Kiri atas besar + bayangan fisik
+    // 3. Cover Buku — Kiri atas besar + efek fisik Softcover/Hardcover
     const coverX = 76, coverY = 166, coverW = 428, coverH = 632;
-    ctx.save();
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.28)';
-    ctx.shadowBlur = 42;
-    ctx.shadowOffsetX = 10;
-    ctx.shadowOffsetY = 18;
-    if (assets.coverImg) {
-        drawImageCoverFit(ctx, assets.coverImg, coverX, coverY, coverW, coverH, 0.5);
-    } else {
-        drawBookPlaceholder(ctx, coverX, coverY, coverW, coverH, cfg.judul || 'Upload Cover', authorDisplay);
-    }
-    ctx.shadowColor = 'transparent';
-    drawBookSpineCrease(ctx, coverX, coverY, coverW, coverH);
-    ctx.restore();
+    drawPhysicalBookMockup(ctx, coverX, coverY, coverW, coverH, assets.coverImg, cfg, authorDisplay, {
+        alignY: 0.5,
+        shadowOffsetX: 10,
+        shadowOffsetY: 18,
+        shadowBlur: 42
+    });
 
     // 4. Info Kanan (Judul + Glass SEGERA TERBIT + Auto-fit Glass Penulis + Glass Genre)
     const rx = 546;
@@ -2115,36 +2278,26 @@ export function drawPosterSlide1(canvas, cfg = {}, assets = {}) {
     // 3. Header resmi: logo + PT Cendekia Aksara Edukasi
     drawMinimalPosterHeader(ctx, p, assets.logoImg, '1 / 2');
 
-    // 4. Slot Cover #2 — Pojok kiri bawah, miring +9°, tanpa outline putih
+    // 4. Slot Cover #2 — Pojok kiri bawah, miring +9°, fisik Softcover/Hardcover
     ctx.save();
     ctx.translate(212, 1225);
     ctx.rotate(9 * Math.PI / 180);
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.24)';
-    ctx.shadowBlur = 32;
-    ctx.shadowOffsetX = 6;
-    ctx.shadowOffsetY = 12;
-    if (assets.coverImg) {
-        drawImageCoverFit(ctx, assets.coverImg, -255, -197, 510, 395, 0.08);
-    } else {
-        drawBookPlaceholder(ctx, -255, -197, 510, 395, cfg.judul || 'Judul Buku', authorDisplay);
-    }
+    drawPhysicalBookMockup(ctx, -255, -197, 510, 395, assets.coverImg, cfg, authorDisplay, {
+        alignY: 0.08,
+        shadowOffsetX: 6,
+        shadowOffsetY: 12,
+        shadowBlur: 32
+    });
     ctx.restore();
 
-    // 5. Slot Cover #1 — Cover utama kanan (efek buku fisik + spine crease)
+    // 5. Slot Cover #1 — Cover utama kanan (efek buku fisik Softcover/Hardcover)
     const coverX = 548, coverY = 182, coverW = 446, coverH = 656;
-    ctx.save();
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.26)';
-    ctx.shadowBlur = 40;
-    ctx.shadowOffsetX = -10;
-    ctx.shadowOffsetY = 18;
-    if (assets.coverImg) {
-        drawImageCoverFit(ctx, assets.coverImg, coverX, coverY, coverW, coverH, 0.5);
-    } else {
-        drawBookPlaceholder(ctx, coverX, coverY, coverW, coverH, cfg.judul || 'Upload Cover', authorDisplay);
-    }
-    ctx.shadowColor = 'transparent';
-    drawBookSpineCrease(ctx, coverX, coverY, coverW, coverH);
-    ctx.restore();
+    drawPhysicalBookMockup(ctx, coverX, coverY, coverW, coverH, assets.coverImg, cfg, authorDisplay, {
+        alignY: 0.5,
+        shadowOffsetX: -10,
+        shadowOffsetY: 18,
+        shadowBlur: 40
+    });
 
     const bmOn = Boolean(cfg.addons?.bookmark?.enabled);
     const gcOn = Boolean(cfg.addons?.ganci?.enabled);
@@ -2466,21 +2619,14 @@ export function drawPosterSlide2(canvas, cfg = {}, assets = {}) {
     // 3. Header resmi: logo + PT Cendekia Aksara Edukasi
     drawMinimalPosterHeader(ctx, p, assets.logoImg, '2 / 2');
 
-    // 4. Slot Cover #3 — Kanan atas tanpa bingkai putih
+    // 4. Slot Cover #3 — Kanan atas (efek fisik Softcover/Hardcover)
     const cx = 656, cy = 166, cw = 356, ch = 524;
-    ctx.save();
-    ctx.shadowColor = 'rgba(15, 23, 42, 0.24)';
-    ctx.shadowBlur = 38;
-    ctx.shadowOffsetX = -10;
-    ctx.shadowOffsetY = 16;
-    if (assets.coverImg) {
-        drawImageCoverFit(ctx, assets.coverImg, cx, cy, cw, ch, 0.5);
-    } else {
-        drawBookPlaceholder(ctx, cx, cy, cw, ch, cfg.judul || 'Cover Buku', authorDisplay);
-    }
-    ctx.shadowColor = 'transparent';
-    drawBookSpineCrease(ctx, cx, cy, cw, ch);
-    ctx.restore();
+    drawPhysicalBookMockup(ctx, cx, cy, cw, ch, assets.coverImg, cfg, authorDisplay, {
+        alignY: 0.5,
+        shadowOffsetX: -10,
+        shadowOffsetY: 16,
+        shadowBlur: 38
+    });
 
     // 5. Kartu Glass Blurb / Tentang Buku — Kiri atas (maksimal 1 paragraf utuh)
     const bx = 68, by = 166, bw = 556, bh = 524;
@@ -3778,6 +3924,62 @@ export async function loadLegalArchivesForSync() {
         }).sort((a, b) => b.ts - a.ts)
         : [];
     return { mouList, lisensiList };
+}
+
+export async function loadGeneralPosterArchives() {
+    const snap = await getDocs(collection(db, COLLECTIONS.generalPosters));
+    return snap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.updatedAt || b.createdAtMs) - toMillis(a.updatedAt || a.createdAtMs));
+}
+
+export async function saveGeneralPosterArchive(record, existingId = null) {
+    const data = {
+        ...record,
+        updatedAt: serverTimestamp(),
+        updatedAtMs: Date.now()
+    };
+    if (existingId) {
+        await setDoc(doc(db, COLLECTIONS.generalPosters, existingId), data, { merge: true });
+        return existingId;
+    }
+    data.createdAt = serverTimestamp();
+    data.createdAtMs = Date.now();
+    const ref = await addDoc(collection(db, COLLECTIONS.generalPosters), data);
+    return ref.id;
+}
+
+export async function deleteGeneralPosterArchive(id) {
+    if (!id) return;
+    await deleteDoc(doc(db, COLLECTIONS.generalPosters, id));
+}
+
+export async function loadPosterSchedules() {
+    const snap = await getDocs(collection(db, COLLECTIONS.posterSchedules));
+    return snap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => toMillis(b.updatedAt || b.createdAtMs) - toMillis(a.updatedAt || a.createdAtMs));
+}
+
+export async function savePosterSchedule(record, existingId = null) {
+    const data = {
+        ...record,
+        updatedAt: serverTimestamp(),
+        updatedAtMs: Date.now()
+    };
+    if (existingId) {
+        await setDoc(doc(db, COLLECTIONS.posterSchedules, existingId), data, { merge: true });
+        return existingId;
+    }
+    data.createdAt = serverTimestamp();
+    data.createdAtMs = Date.now();
+    const ref = await addDoc(collection(db, COLLECTIONS.posterSchedules), data);
+    return ref.id;
+}
+
+export async function deletePosterSchedule(id) {
+    if (!id) return;
+    await deleteDoc(doc(db, COLLECTIONS.posterSchedules, id));
 }
 
 export function triggerDataUrlDownload(dataUrl, filename) {
