@@ -318,6 +318,7 @@
             generateQrDataUrl,
             drawFormalCertificate,
             drawNonformalCertificate,
+            buildPublishingFilename,
             renderHdCanvas,
             downloadCanvasHd,
             CANVAS_BASE_SIZE,
@@ -560,6 +561,18 @@
             }
         }
 
+        function getCertFilename(ext) {
+            const prefix = certCategory === 'buku' ? 'SERTIFIKAT_BUKU' : 'SERTIFIKAT_PENULIS';
+            const styleLabel = certStyle === 'nonformal' ? 'Nonformal' : 'Formal';
+            return buildPublishingFilename({
+                prefix,
+                title: document.getElementById('cJudul').value,
+                authors: document.getElementById('cPenulis').value,
+                suffix: styleLabel,
+                ext
+            });
+        }
+
         async function downloadPdf() {
             const { jsPDF } = window.jspdf || {};
             if (!jsPDF) return Swal.fire('Error', 'Pustaka jsPDF gagal dimuat.', 'error');
@@ -570,7 +583,7 @@
                 const w = isLandscape ? 297 : 210;
                 const h = isLandscape ? 210 : 297;
                 pdf.addImage(hd.toDataURL('image/jpeg', 0.97), 'JPEG', 0, 0, w, h, undefined, 'NONE');
-                pdf.save(`sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}.pdf`);
+                pdf.save(getCertFilename('pdf'));
             });
         }
 
@@ -749,7 +762,7 @@
         document.getElementById('btnLegalizeTop').onclick = legalizeAndArchive;
         document.getElementById('btnDlPng').onclick = () => withHdBusy('Menyiapkan PNG Ultra HD...', async () => {
             const hd = renderCertHd();
-            await downloadCanvasHd(hd, `sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}-ultra-hd.png`);
+            await downloadCanvasHd(hd, getCertFilename('png'));
         });
         document.getElementById('btnDlPdf').onclick = downloadPdf;
         document.getElementById('btnCopyVerifyLink').onclick = async () => {

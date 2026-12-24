@@ -46,6 +46,39 @@ export function formatAuthorDisplay(rawAuthors) {
     return `${parts[0]}, ${parts[1]}, dkk.`;
 }
 
+export function extractFirstAuthor(rawAuthors) {
+    const raw = String(rawAuthors ?? '').trim();
+    if (!raw) return 'Penulis';
+    const cleaned = raw.replace(/\bdkk\.?\s*$/i, '').trim();
+    const parts = cleaned
+        .split(/[,;&/\n]+|\s+dan\s+/i)
+        .map(s => s.trim())
+        .filter(s => s && !/^dkk\.?$/i.test(s));
+    return parts[0] || 'Penulis';
+}
+
+export function sanitizeFilePart(str, fallback = 'Tanpa Nama', maxLen = 56) {
+    const cleaned = String(str ?? '')
+        .normalize('NFKC')
+        .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+        .replace(/[_\s]+/g, ' ')
+        .trim()
+        .replace(/^\.+|\.+$/g, '')
+        .trim();
+    if (!cleaned) return fallback;
+    return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trim() : cleaned;
+}
+
+export function buildPublishingFilename({ prefix, title, authors, suffix = '', ext = 'png' } = {}) {
+    const pfx = sanitizeFilePart(prefix || 'FILE', 'FILE', 36).replace(/\s+/g, '_').toUpperCase();
+    const judul = sanitizeFilePart(title, 'Tanpa Judul', 56);
+    const penulis1 = sanitizeFilePart(extractFirstAuthor(authors), 'Penulis', 40);
+    const sfx = suffix ? sanitizeFilePart(suffix, '', 30).replace(/\s+/g, '_') : '';
+    const parts = [pfx, judul, penulis1];
+    if (sfx) parts.push(sfx);
+    return `${parts.join('_')}.${String(ext || 'png').replace(/^\.+/, '')}`;
+}
+
 export function formatBlurbSingleParagraph(rawText, { maxSentences = 6, maxWords = 72 } = {}) {
     const collapsed = String(rawText ?? '')
         .replace(/\r?\n+/g, ' ')
