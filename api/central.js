@@ -594,6 +594,24 @@ function stripQuizAnswerKeys(formObj) {
     return copy;
 }
 
+function resolveFormCategory(formObj) {
+    if (!formObj || typeof formObj !== 'object') return 'umum';
+    const raw = String(formObj.category || '').trim().toLowerCase();
+    if (raw === 'penerbitan' || raw === 'umum') return raw;
+    const slug = String(formObj.slug || formObj.displaySlug || '').trim().toLowerCase();
+    if (slug.startsWith('buku-')) return 'penerbitan';
+    const sections = Array.isArray(formObj.sections) ? formObj.sections : [];
+    for (const sec of sections) {
+        const items = Array.isArray(sec?.items) ? sec.items : [];
+        if (items.some(it => it?.type === 'shipping_address')) return 'penerbitan';
+    }
+    const title = String(formObj.title || '');
+    if (/\b(pre-?order|pemesanan\s+buku|pembelian\s+buku|beli\s+buku|paket\s+buku|terbitan|penerbitan|naskah|antologi\s+buku|isbn|qrcbn|casbn|royalti|pengajuan\s+hki|hak\s+cipta)\b/i.test(title)) {
+        return 'penerbitan';
+    }
+    return 'umum';
+}
+
 function computeFormLifecycle(formObj) {
     if (!formObj) return { effectiveStatus: 'not_found', closedReason: 'not_found' };
     const st = formObj.status || 'active';
@@ -3472,6 +3490,7 @@ ATURAN KETAT:
                     const raw = { id: docSnap.id, ...docSnap.data() };
                     const synced = await syncAutoCloseIfNeeded(fb, raw);
                     synced.effectiveLifecycle = computeFormLifecycle(synced);
+                    synced.category = resolveFormCategory(synced);
                     list.push(synced);
                 }
                 return res.status(200).json({ ok: true, forms: list });
@@ -3526,6 +3545,7 @@ ATURAN KETAT:
                 const docData = {
                     slug,
                     displaySlug: f.displaySlug || slug,
+                    category: resolveFormCategory(f),
                     title: String(f.title || 'Formulir Tanpa Judul').slice(0, 180),
                     description: String(f.description || '').slice(0, 4000),
                     headerImage: typeof f.headerImage === 'string' ? f.headerImage : '',
@@ -4311,6 +4331,13 @@ ATURAN KETAT:
                 }
 
                 const existingForm = payload.currentForm && typeof payload.currentForm === 'object' ? payload.currentForm : null;
+                const reqCategory = String(payload.category || existingForm?.category || '').trim().toLowerCase();
+                const effectiveCategory = (reqCategory === 'penerbitan' || reqCategory === 'umum')
+                    ? reqCategory
+                    : (existingForm ? resolveFormCategory(existingForm) : 'umum');
+                const categoryHint = effectiveCategory === 'penerbitan'
+                    ? '\nKONTEKS BAGIAN: Formulir ini berada di bagian REDAKSI & PENERBITAN (khusus pembelian/pre-order buku, pengiriman, pendaftaran naskah, antologi, atau layanan penerbitan). Jika formulir berupa pemesanan/pembelian buku fisik, sertakan item type "shipping_address" (couriers: ["jnt","jne","pos"], originLabel: "Kab. Temanggung, Jawa Tengah", weightPerItemGram: 300) dan pilihan paket buku "multiple_choice" dengan enablePricing: true, enableQty: true.'
+                    : '\nKONTEKS BAGIAN: Formulir ini berada di bagian FORMULIR UMUM (khusus lomba, event/webinar, kuis, survei, atau kegiatan umum di luar penjualan buku/penerbitan).';
                 const styleTone = String(payload.styleTone || 'profesional elegan').trim().slice(0, 60);
                 const sysPrompt = `Kamu adalah Arsitek Formulir Digital Cendekia Aksara (setara Google Forms Pro + E-Commerce QRIS).
 Tugas: Ubah instruksi admin menjadi definisi formulir JSON LENGKAP SIAP PAKAI tanpa ada bagian yang terlewat.
@@ -4403,7 +4430,7 @@ KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
   "aiNotes": ["Daftar singkat fitur & aturan yang AI aktifkan otomatis"]
 }`;
 
-                const usrPrompt = existingForm
+                const usrPrompt = (existingForm
                     ? `Sempurnakan / modifikasi formulir berikut sesuai instruksi admin:\nINSTRUKSI: ${promptText}\n\nFORMULIR SAAT INI:\n${JSON.stringify({
                         title: existingForm.title,
                         description: existingForm.description,
@@ -4414,7 +4441,7 @@ KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
                         payment: existingForm.payment,
                         sections: existingForm.sections
                     }).slice(0, 7000)}`
-                    : `INSTRUKSI ADMIN UNTUK MEMBUAT FORMULIR BARU:\n"""\n${promptText}\n"""`;
+                    : `INSTRUKSI ADMIN UNTUK MEMBUAT FORMULIR BARU:\n"""\n${promptText}\n"""`) + categoryHint;
 
                 let rawAi = '';
                 try {
@@ -4530,6 +4557,7 @@ KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
                     ...(existingForm || {}),
                     slug: existingForm?.slug || shortCode.toLowerCase(),
                     displaySlug: existingForm?.displaySlug || shortCode,
+                    category: effectiveCategory,
                     title: String(parsed.title || 'Formulir Cendekia Aksara').slice(0, 160),
                     description: String(parsed.description || '').slice(0, 2000),
                     headerImage: typeof payload.headerImage === 'string' && payload.headerImage.startsWith('data:image/')

@@ -43,25 +43,80 @@ let shareModalTargetForm = null;
 
 // -------------------- MULTI-PAGE STATE & LOCAL DRAFT SYNC --------------------
 const PAGE_MODE = document.body?.dataset?.fmPage || 'dashboard';
+const PAGE_SCOPE_ATTR = (document.body?.dataset?.fmScope || '').trim().toLowerCase();
 const URL_PARAMS = new URLSearchParams(window.location.search);
+const URL_SCOPE_PARAM = (URL_PARAMS.get('scope') || '').trim().toLowerCase();
 let studioUrlId = (URL_PARAMS.get('id') || '').trim().toLowerCase().replace(/[^a-z0-9\-_]/g, '');
 let isNewDraftUrl = URL_PARAMS.get('new') === '1';
 const DRAFT_PREFIX = 'cendekia_form_draft_v1:';
 const AI_SUMMARY_PREFIX = 'cendekia_form_aisum_v1:';
 let currentAiHeaderImageB64 = '';
 
+function resolveFormCategory(formObj) {
+    if (!formObj || typeof formObj !== 'object') return 'umum';
+    const raw = String(formObj.category || '').trim().toLowerCase();
+    if (raw === 'penerbitan' || raw === 'umum') return raw;
+    const slug = String(formObj.slug || formObj.displaySlug || '').trim().toLowerCase();
+    if (slug.startsWith('buku-')) return 'penerbitan';
+    const sections = Array.isArray(formObj.sections) ? formObj.sections : [];
+    for (const sec of sections) {
+        const items = Array.isArray(sec?.items) ? sec.items : [];
+        if (items.some(it => it?.type === 'shipping_address')) return 'penerbitan';
+    }
+    const title = String(formObj.title || '');
+    if (/\b(pre-?order|pemesanan\s+buku|pembelian\s+buku|beli\s+buku|paket\s+buku|terbitan|penerbitan|naskah|antologi\s+buku|isbn|qrcbn|casbn|royalti|pengajuan\s+hki|hak\s+cipta)\b/i.test(title)) {
+        return 'penerbitan';
+    }
+    return 'umum';
+}
+
+function getActiveScope(formObj = activeForm) {
+    if (PAGE_MODE === 'dashboard') {
+        return PAGE_SCOPE_ATTR === 'penerbitan' ? 'penerbitan' : 'umum';
+    }
+    if (formObj && typeof formObj === 'object') {
+        return resolveFormCategory(formObj);
+    }
+    return URL_SCOPE_PARAM === 'penerbitan' ? 'penerbitan' : 'umum';
+}
+
+function getDashboardListUrl(scope = getActiveScope()) {
+    return scope === 'penerbitan' ? '/admin/formulir-penerbitan.html' : '/admin/formulir.html';
+}
+
+function getScopeLabel(scope = getActiveScope()) {
+    return scope === 'penerbitan' ? 'Formulir Penerbitan' : 'Formulir Umum';
+}
+
+function syncSubPageBackLinks(scope = getActiveScope()) {
+    if (PAGE_MODE === 'dashboard') return;
+    const backUrl = getDashboardListUrl(scope);
+    const label = getScopeLabel(scope);
+    const brandLink = document.getElementById('topbarBrandLink');
+    if (brandLink) brandLink.setAttribute('href', backUrl);
+    const backBtn = document.getElementById('topbarBackListLink');
+    if (backBtn) {
+        backBtn.setAttribute('href', backUrl);
+        backBtn.innerHTML = `<i class="fa-solid fa-arrow-left"></i> ${label}`;
+    }
+    document.querySelectorAll('a[href="/admin/formulir.html"]').forEach(a => {
+        if (scope === 'penerbitan') a.setAttribute('href', backUrl);
+    });
+}
+
 function getStudioKeyId() {
     return studioUrlId || sanitizeSlug(activeForm?.previousSlug || activeForm?.slug || activeForm?.displaySlug || '') || 'draft';
 }
 
-function getStudioPageUrl(tabKey, idKey, newFlag = false) {
+function getStudioPageUrl(tabKey, idKey, newFlag = false, scopeOverride = null) {
     const fileMap = {
         editor: '/admin/formulir-editor.html',
         responses: '/admin/formulir-jawaban.html',
         settings: '/admin/formulir-setelan.html'
     };
     const path = fileMap[tabKey] || fileMap.editor;
-    return `${path}?id=${encodeURIComponent(idKey)}${newFlag ? '&new=1' : ''}`;
+    const sc = scopeOverride || getActiveScope();
+    return `${path}?id=${encodeURIComponent(idKey)}${newFlag ? '&new=1' : ''}${sc === 'penerbitan' ? '&scope=penerbitan' : ''}`;
 }
 
 function saveFormDraftLocal(formObj, keyOverride, showNotice = true) {
@@ -151,11 +206,15 @@ function navigateToNewFormPage(formObj, aiSummary = null) {
     formObj.displaySlug = formObj.displaySlug || code;
     formObj.slug = formObj.slug || code;
     formObj.previousSlug = '';
+    const rawCat = String(formObj.category || '').trim().toLowerCase();
+    formObj.category = (rawCat === 'penerbitan' || rawCat === 'umum')
+        ? rawCat
+        : (PAGE_MODE === 'dashboard' ? getActiveScope(null) : resolveFormCategory(formObj));
     saveFormDraftLocal(formObj, code, false);
     if (Array.isArray(aiSummary) && aiSummary.length) {
         saveAiSummaryLocal(code, aiSummary);
     }
-    window.location.href = getStudioPageUrl('editor', code, true);
+    window.location.href = getStudioPageUrl('editor', code, true, formObj.category);
 }
 
 function renderStudioContextShell(activeTabKey, formObj) {
@@ -163,6 +222,13 @@ function renderStudioContextShell(activeTabKey, formObj) {
     if (!shell || !formObj) return;
     const idKey = getStudioKeyId();
     const newFlag = isNewDraftUrl && !formObj.previousSlug;
+    const sc = getActiveScope(formObj);
+    const backUrl = getDashboardListUrl(sc);
+    const backLabel = getScopeLabel(sc);
+    const scopeBadgeHtml = sc === 'penerbitan'
+        ? `<span class="fm-badge" style="background:#0b1f3b; color:#fde68a; border:1px solid rgba(212,175,55,0.45);"><i class="fa-solid fa-book-bookmark"></i> Redaksi &amp; Penerbitan</span>`
+        : `<span class="fm-badge" style="background:#ede9fe; color:#5b21b6; border:1px solid #c4b5fd;"><i class="fa-solid fa-layer-group"></i> Formulir Umum</span>`;
+    syncSubPageBackLinks(sc);
     const st = getEffectiveStatus(formObj);
     const showSlug = formObj.slug || formObj.displaySlug || idKey;
     const statusCls = st === 'active' ? 'fm-badge-public' : 'fm-badge-inactive';
@@ -173,13 +239,14 @@ function renderStudioContextShell(activeTabKey, formObj) {
     shell.innerHTML = `
         <div class="fm-paper-card" style="margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                <a href="/admin/formulir.html" class="fm-btn fm-btn-outline fm-btn-sm">
-                    <i class="fa-solid fa-arrow-left"></i> Daftar Formulir
+                <a href="${backUrl}" class="fm-btn fm-btn-outline fm-btn-sm">
+                    <i class="fa-solid fa-arrow-left"></i> ${backLabel}
                 </a>
                 <div>
                     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                         <h2 id="editorTopTitle" style="margin:0; font-size:1.05rem;">${escHtml(formObj.title || 'Formulir Baru')}</h2>
                         <span class="fm-badge ${statusCls}" id="editorStatusBadge">${escHtml(statusLabel)}</span>
+                        ${scopeBadgeHtml}
                     </div>
                     <div style="font-size:0.74rem; color:#64748b; margin-top:2px;">
                         Kode Tautan: <code id="editorSlugBadge" style="background:#f1f5f9; padding:2px 6px; border-radius:4px; color:#003366;">/f/${escHtml(showSlug)}</code>
@@ -202,13 +269,13 @@ function renderStudioContextShell(activeTabKey, formObj) {
         </div>
 
         <nav class="fm-editor-subtabs" aria-label="Halaman Studio Formulir">
-            <a href="${getStudioPageUrl('editor', idKey, newFlag)}" class="fm-subtab-btn ${activeTabKey === 'editor' ? 'active' : ''}" data-studio-nav="editor">
+            <a href="${getStudioPageUrl('editor', idKey, newFlag, sc)}" class="fm-subtab-btn ${activeTabKey === 'editor' ? 'active' : ''}" data-studio-nav="editor">
                 <i class="fa-solid fa-pen-ruler"></i> Pertanyaan &amp; Desain
             </a>
-            <a href="${getStudioPageUrl('responses', idKey, newFlag)}" class="fm-subtab-btn ${activeTabKey === 'responses' ? 'active' : ''}" data-studio-nav="responses">
+            <a href="${getStudioPageUrl('responses', idKey, newFlag, sc)}" class="fm-subtab-btn ${activeTabKey === 'responses' ? 'active' : ''}" data-studio-nav="responses">
                 <i class="fa-solid fa-chart-pie"></i> Grafik &amp; Jawaban <span class="fm-count-pill" id="editorResponseCountBadge">${Number(formObj.responseCount) || 0}</span>
             </a>
-            <a href="${getStudioPageUrl('settings', idKey, newFlag)}" class="fm-subtab-btn ${activeTabKey === 'settings' ? 'active' : ''}" data-studio-nav="settings">
+            <a href="${getStudioPageUrl('settings', idKey, newFlag, sc)}" class="fm-subtab-btn ${activeTabKey === 'settings' ? 'active' : ''}" data-studio-nav="settings">
                 <i class="fa-solid fa-sliders"></i> Setelan, QR &amp; Jadwal
             </a>
         </nav>
@@ -531,14 +598,17 @@ function createBlankForm(tpl = 'blank') {
     const sec1Id = uid('sec');
     const sec2Id = uid('sec');
     const code = gen7Code();
+    const isPubTpl = ['blank_pub', 'book_order', 'preorder_book', 'manuscript_submit'].includes(tpl);
+    const defaultScope = isPubTpl ? 'penerbitan' : getActiveScope(null);
     const base = {
         slug: '',
         displaySlug: code,
         previousSlug: '',
-        title: 'Formulir Tanpa Judul',
+        category: defaultScope,
+        title: defaultScope === 'penerbitan' ? 'Formulir Penerbitan Baru' : 'Formulir Tanpa Judul',
         description: '',
         headerImage: '',
-        themeColor: '#003366',
+        themeColor: defaultScope === 'penerbitan' ? '#0b1f3b' : '#003366',
         visibility: 'link_only',
         status: 'active',
         startsAt: '',
@@ -592,49 +662,119 @@ function createBlankForm(tpl = 'blank') {
         ]
     };
 
-    if (tpl === 'book_order') {
-        const secOrderId = uid('sec');
-        base.title = 'Pemesanan Buku & Paket Literasi Cendekia';
-        base.description = 'Lengkapi data diri dan pilih buku beserta jumlah (Qty) yang ingin Anda pesan. Total pembayaran otomatis dihitung untuk checkout QRIS Gateway.';
-        base.themeColor = '#b45309';
+    if (tpl === 'blank_pub') {
+        base.category = 'penerbitan';
+        base.themeColor = '#0b1f3b';
+        base.visibility = 'link_only';
+        base.title = 'Formulir Penerbitan Baru';
+        base.description = 'Formulir resmi Redaksi & Penerbitan PT Cendekia Aksara Edukasi.';
+    } else if (tpl === 'book_order' || tpl === 'preorder_book') {
+        const isPo = tpl === 'preorder_book';
+        base.category = 'penerbitan';
+        base.title = isPo ? 'Pre-Order Novel: Judul Buku' : 'Pemesanan Buku: Judul Buku';
+        base.description = 'Formulir perekapan pembelian dan alamat pengiriman.';
+        base.themeColor = '#0b1f3b';
         base.collectEmail = true;
         base.visibility = 'link_only';
+        base.confirmMessage = 'Terima kasih! Pesanan buku Anda telah kami catat. Tim PT Cendekia Aksara Edukasi akan menghubungi Anda melalui WhatsApp.';
         base.payment.mode = 'mandatory';
-        base.payment.title = 'Checkout Pembelian Buku (QRIS Gateway)';
+        base.payment.title = isPo ? 'Pembayaran Pre-Order Buku' : 'Pembayaran Pembelian Buku';
+        base.payment.description = 'Pembayaran otomatis menggunakan QRIS sesuai paket buku + ongkir kurir.';
         base.payment.baseAmount = 0;
         base.payment.adminFeeMode = 'auto';
+        base.payment.useGlobalQris = true;
         base.sections = [
             {
                 id: sec1Id,
-                title: 'Bagian 1: Data Pemesan',
-                description: 'Data digunakan untuk pengiriman bukti transaksi dan e-nota.',
-                afterSectionAction: 'next',
-                items: [
-                    { id: uid('q'), type: 'short_text', title: 'Nama Lengkap Pemesan', required: true, options: [] },
-                    { id: uid('q'), type: 'short_text', title: 'Nomor WhatsApp Aktif', validation: 'number', required: true, options: [] },
-                    { id: uid('q'), type: 'short_text', title: 'Kelas / Asal Instansi', required: false, options: [] }
-                ]
-            },
-            {
-                id: secOrderId,
-                title: 'Bagian 2: Pilih Judul Buku & Jumlah (Qty)',
-                description: 'Anda dapat mencentang lebih dari satu judul dan mengatur jumlah masing-masing.',
+                title: 'Data Pemesan, Alamat & Paket Buku',
+                description: '',
                 afterSectionAction: 'submit',
                 items: [
+                    { id: uid('q'), type: 'short_text', title: 'Nama Lengkap Pemesan', required: true, validation: 'none', options: [] },
+                    { id: uid('q'), type: 'short_text', title: 'Nomor WhatsApp Aktif', required: true, validation: 'none', options: [] },
                     {
                         id: uid('q'),
-                        type: 'checkboxes',
-                        title: 'Daftar Buku Tersedia',
+                        type: 'shipping_address',
+                        title: 'Alamat Lengkap & Kurir Pengiriman',
+                        description: '',
+                        required: true,
+                        originLabel: 'Kab. Temanggung, Jawa Tengah',
+                        weightPerItemGram: 300,
+                        couriers: ['jnt', 'jne', 'pos']
+                    },
+                    {
+                        id: uid('q'),
+                        type: 'multiple_choice',
+                        title: 'Pilih Paket Buku',
                         required: true,
                         enablePricing: true,
                         enableQty: true,
                         options: [
-                            { id: uid('ob1'), text: 'Antologi Puisi & Prosa Cendekia', price: 35000 },
-                            { id: uid('ob2'), text: 'Panduan Praktis Menulis Efektif', price: 45000 },
-                            { id: uid('ob3'), text: 'Paket Bundling Hemat (2 Buku)', price: 70000 }
+                            {
+                                id: uid('ob1'),
+                                text: 'Paket Standar',
+                                price: 65000,
+                                badge: isPo ? 'Pre-Order' : 'Reguler',
+                                benefits: ['1x Buku Cetak (Softcover)', 'Free Pembatas Buku Standar'],
+                                goTo: 'next'
+                            },
+                            {
+                                id: uid('ob2'),
+                                text: 'Paket Plus Merchandise',
+                                price: 80000,
+                                badge: 'Populer',
+                                benefits: ['1x Buku Cetak (Softcover)', 'Free Bookmark Eksklusif + Ganci Akrilik', 'Packing Bubble Wrap Tebal'],
+                                goTo: 'next'
+                            },
+                            {
+                                id: uid('ob3'),
+                                text: 'Paket Kolektor Lengkap',
+                                price: 95000,
+                                badge: 'Lengkap',
+                                benefits: ['1x Buku Cetak (Edisi Bertanda Tangan)', 'Free Bookmark + Ganci + Postcard & Stiker', 'Kartu Ucapan + Packing Box Aman'],
+                                goTo: 'next'
+                            }
                         ]
                     },
-                    { id: uid('q'), type: 'paragraph', title: 'Alamat Pengiriman / Catatan Khusus (Opsional)', required: false, options: [] }
+                    { id: uid('q'), type: 'short_text', title: 'Catatan Tambahan (opsional)', required: false, validation: 'none', options: [] }
+                ]
+            }
+        ];
+    } else if (tpl === 'manuscript_submit') {
+        base.category = 'penerbitan';
+        base.title = 'Pendaftaran Naskah & Antologi Cendekia';
+        base.description = 'Silakan lengkapi biodata penulis dan detail naskah Anda untuk proses seleksi redaksi PT Cendekia Aksara Edukasi.';
+        base.themeColor = '#0b1f3b';
+        base.visibility = 'public';
+        base.collectEmail = true;
+        base.payment.mode = 'none';
+        base.confirmMessage = 'Terima kasih! Naskah Anda telah masuk ke antrean Redaksi PT Cendekia Aksara Edukasi.';
+        base.sections = [
+            {
+                id: sec1Id,
+                title: 'Biodata Penulis & Informasi Naskah',
+                description: '',
+                afterSectionAction: 'submit',
+                items: [
+                    { id: uid('q'), type: 'short_text', title: 'Nama Lengkap Penulis', required: true, options: [] },
+                    { id: uid('q'), type: 'short_text', title: 'Nama Pena (Jika Ada)', required: false, options: [] },
+                    { id: uid('q'), type: 'short_text', title: 'Nomor WhatsApp Aktif', required: true, validation: 'none', options: [] },
+                    { id: uid('q'), type: 'short_text', title: 'Judul Naskah / Buku', required: true, options: [] },
+                    {
+                        id: uid('q'),
+                        type: 'dropdown',
+                        title: 'Jenis / Genre Naskah',
+                        required: true,
+                        options: [
+                            { id: uid('g1'), text: 'Novel' },
+                            { id: uid('g2'), text: 'Kumpulan Cerpen' },
+                            { id: uid('g3'), text: 'Antologi Puisi' },
+                            { id: uid('g4'), text: 'Non-Fiksi / Edukasi' },
+                            { id: uid('g5'), text: 'Lainnya' }
+                        ]
+                    },
+                    { id: uid('q'), type: 'paragraph', title: 'Blurb / Sinopsis Singkat Naskah', required: true, options: [] },
+                    { id: uid('q'), type: 'file_image', title: 'Upload Konsep Cover / Bukti Naskah (Opsional)', required: false, options: [] }
                 ]
             }
         ];
@@ -753,11 +893,14 @@ function renderFormsDashboard() {
     const term = document.getElementById('formSearchInput').value.toLowerCase().trim();
     const visFilter = document.getElementById('formVisibilityFilter').value;
 
+    const scopeNow = getActiveScope(null);
+    const scopedForms = allForms.filter(f => resolveFormCategory(f) === scopeNow);
+
     const counts = { active: 0, inactive: 0, deleted: 0 };
-    const classified = allForms.map(f => {
+    const classified = scopedForms.map(f => {
         const eff = getEffectiveStatus(f);
         counts[eff] = (counts[eff] || 0) + 1;
-        return { ...f, _eff: eff };
+        return { ...f, _eff: eff, _cat: scopeNow };
     });
 
     document.getElementById('countActive').textContent = counts.active;
@@ -819,9 +962,9 @@ function renderFormsDashboard() {
             `;
         } else {
             actionBtns = `
-                <a href="${getStudioPageUrl('editor', f.slug)}" class="fm-btn fm-btn-primary fm-btn-sm"><i class="fa-solid fa-pen"></i> Edit</a>
-                <a href="${getStudioPageUrl('responses', f.slug)}" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-chart-column"></i> Grafik &amp; Jawaban</a>
-                <a href="${getStudioPageUrl('settings', f.slug)}" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-sliders"></i> Setelan &amp; QR</a>
+                <a href="${getStudioPageUrl('editor', f.slug, false, f._cat)}" class="fm-btn fm-btn-primary fm-btn-sm"><i class="fa-solid fa-pen"></i> Edit</a>
+                <a href="${getStudioPageUrl('responses', f.slug, false, f._cat)}" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-chart-column"></i> Grafik &amp; Jawaban</a>
+                <a href="${getStudioPageUrl('settings', f.slug, false, f._cat)}" class="fm-btn fm-btn-outline fm-btn-sm"><i class="fa-solid fa-sliders"></i> Setelan &amp; QR</a>
                 <button type="button" class="fm-btn fm-btn-outline fm-btn-sm" data-act="share" data-slug="${escHtml(f.slug)}"><i class="fa-solid fa-qrcode"></i> Bagikan</button>
                 ${f._eff === 'active'
                     ? `<button type="button" class="fm-btn fm-btn-outline fm-btn-sm" data-act="disable" data-slug="${escHtml(f.slug)}" title="Matikan formulir"><i class="fa-solid fa-pause"></i></button>`
@@ -859,16 +1002,17 @@ async function handleCardStatusAction(slug, action) {
     const target = allForms.find(x => x.slug === slug);
     if (!target) return;
 
+    const catTarget = resolveFormCategory(target);
     if (action === 'edit') {
-        window.location.href = getStudioPageUrl('editor', target.slug);
+        window.location.href = getStudioPageUrl('editor', target.slug, false, catTarget);
         return;
     }
     if (action === 'responses') {
-        window.location.href = getStudioPageUrl('responses', target.slug);
+        window.location.href = getStudioPageUrl('responses', target.slug, false, catTarget);
         return;
     }
     if (action === 'settings') {
-        window.location.href = getStudioPageUrl('settings', target.slug);
+        window.location.href = getStudioPageUrl('settings', target.slug, false, catTarget);
         return;
     }
     if (action === 'share') return openShareModal(target);
@@ -960,6 +1104,10 @@ async function fetchSingleFormForAdmin(slugKey) {
 
 function showSubpageErrorBox(title, message) {
     const loadBox = document.getElementById('pageLoadingBox');
+    const sc = URL_SCOPE_PARAM === 'penerbitan' ? 'penerbitan' : 'umum';
+    const backUrl = getDashboardListUrl(sc);
+    const backLabel = getScopeLabel(sc);
+    syncSubPageBackLinks(sc);
     if (loadBox) {
         loadBox.classList.remove('fm-hidden');
         loadBox.innerHTML = `
@@ -967,7 +1115,7 @@ function showSubpageErrorBox(title, message) {
                 <i class="fa-solid fa-triangle-exclamation" style="font-size:2rem; color:#d97706;"></i>
                 <h3 style="margin:10px 0 6px; color:#0f172a;">${escHtml(title)}</h3>
                 <p style="margin:0 0 16px; color:#475569; font-size:0.86rem;">${escHtml(message)}</p>
-                <a href="/admin/formulir.html" class="fm-btn fm-btn-primary"><i class="fa-solid fa-arrow-left"></i> Kembali ke Daftar Formulir</a>
+                <a href="${backUrl}" class="fm-btn fm-btn-primary"><i class="fa-solid fa-arrow-left"></i> Kembali ke ${backLabel}</a>
             </div>
         `;
     }
@@ -996,7 +1144,8 @@ async function bootSubPage(mode) {
         activeForm = JSON.parse(JSON.stringify(serverForm));
         activeForm.previousSlug = serverForm.slug || '';
     } else if (isNewDraftUrl) {
-        activeForm = createBlankForm('blank');
+        activeForm = createBlankForm(URL_SCOPE_PARAM === 'penerbitan' ? 'blank_pub' : 'blank');
+        activeForm.category = URL_SCOPE_PARAM === 'penerbitan' ? 'penerbitan' : 'umum';
         activeForm.displaySlug = studioUrlId;
         activeForm.slug = studioUrlId;
         activeForm.previousSlug = '';
@@ -1041,7 +1190,7 @@ function openEditor(formData, initialSubtab = 'questions') {
         navigateToNewFormPage(formData || createBlankForm('blank'));
         return;
     }
-    window.location.href = getStudioPageUrl(targetTab, slug, false);
+    window.location.href = getStudioPageUrl(targetTab, slug, false, resolveFormCategory(formData));
 }
 
 let cachedGlobalQrisImg = null;
@@ -1137,6 +1286,8 @@ function syncHeaderAndSettingsInputs() {
     // Settings tab fields (hanya ada di admin/formulir-setelan.html)
     const payModeEl = document.getElementById('cfgPayMode');
     if (payModeEl) {
+        const curCat = resolveFormCategory(f);
+        document.querySelectorAll('input[name="cfgCategory"]').forEach(r => { r.checked = (r.value === curCat); });
         document.querySelectorAll('input[name="cfgVisibility"]').forEach(r => { r.checked = (r.value === (f.visibility || 'link_only')); });
         document.getElementById('notifyOnSaveRow')?.classList.toggle('fm-hidden', f.visibility !== 'public');
         const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
@@ -1653,6 +1804,9 @@ function collectSettingsIntoActiveForm() {
     const dVal = valOrNull('inputFormDesc');
     if (dVal !== null) activeForm.description = dVal.trim();
 
+    const catEl = document.querySelector('input[name="cfgCategory"]:checked');
+    if (catEl) activeForm.category = catEl.value === 'penerbitan' ? 'penerbitan' : 'umum';
+
     const visEl = document.querySelector('input[name="cfgVisibility"]:checked');
     if (visEl) activeForm.visibility = visEl.value;
 
@@ -1784,8 +1938,10 @@ async function saveActiveForm() {
 
         studioUrlId = savedForm.slug;
         isNewDraftUrl = false;
+        const savedCat = resolveFormCategory(savedForm);
+        activeForm.category = savedCat;
         if (PAGE_MODE !== 'dashboard' && window.history?.replaceState) {
-            window.history.replaceState(null, '', `${window.location.pathname}?id=${encodeURIComponent(savedForm.slug)}`);
+            window.history.replaceState(null, '', `${window.location.pathname}?id=${encodeURIComponent(savedForm.slug)}${savedCat === 'penerbitan' ? '&scope=penerbitan' : ''}`);
         }
 
         renderStudioContextShell(PAGE_MODE, activeForm);
@@ -2589,6 +2745,7 @@ function bindEvents() {
                 prompt,
                 styleTone,
                 desiredSlug,
+                category: getActiveScope(),
                 headerImage: currentAiHeaderImageB64 || undefined
             };
             if (PAGE_MODE === 'editor' && activeForm) {
@@ -2597,6 +2754,7 @@ function bindEvents() {
             }
             const res = await callCentralApi('form-admin-ai-generate', payload);
             if (!res?.form) throw new Error('Respon AI tidak mengandung struktur formulir.');
+            if (!res.form.category) res.form.category = getActiveScope();
 
             if (PAGE_MODE === 'dashboard') {
                 document.getElementById('aiGeneratorModal')?.classList.remove('open');
@@ -2645,16 +2803,17 @@ function bindEvents() {
 
     on('btnDiscardLocalDraft', 'click', async () => {
         const key = getStudioKeyId();
+        const backUrl = getDashboardListUrl();
         clearFormDraftLocal(key, true);
         if (isNewDraftUrl) {
-            window.location.href = '/admin/formulir.html';
+            window.location.href = backUrl;
             return;
         }
         window.location.reload();
     });
 
     on('btnBackToList', 'click', () => {
-        window.location.href = '/admin/formulir.html';
+        window.location.href = getDashboardListUrl();
     });
 
     document.querySelectorAll('.fm-editor-subtabs .fm-subtab-btn[data-subtab]').forEach(b => {
@@ -2959,6 +3118,17 @@ function bindEvents() {
     }
 
     // Settings dynamic controls
+    document.querySelectorAll('input[name="cfgCategory"]').forEach(r => {
+        r.addEventListener('change', () => {
+            if (!activeForm) return;
+            activeForm.category = r.value === 'penerbitan' ? 'penerbitan' : 'umum';
+            renderStudioContextShell('settings', activeForm);
+            syncSubPageBackLinks(activeForm.category);
+            collectSettingsIntoActiveForm();
+            markDraftDirty();
+        });
+    });
+
     document.querySelectorAll('input[name="cfgVisibility"]').forEach(r => {
         r.addEventListener('change', () => {
             if (!activeForm) return;
