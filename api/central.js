@@ -3863,7 +3863,7 @@ ATURAN KETAT:
                     districtName: payload.districtName || '',
                     postalCode: payload.postalCode || '',
                     weightGram,
-                    couriers: Array.isArray(payload.couriers) ? payload.couriers : ['jnt', 'jne']
+                    couriers: Array.isArray(payload.couriers) ? payload.couriers : ['jnt', 'jne', 'pos']
                 });
                 return res.status(200).json({ ok: true, ...result });
             }
@@ -3916,7 +3916,7 @@ ATURAN KETAT:
                 // Cek alamat pengiriman & ongkir otomatis (J&T Express / JNE)
                 const serverShipping = await computeFormShippingServer(formObj, answers, quantities);
                 if (serverShipping.hasShippingQuestion && serverShipping.required && !serverShipping.isComplete) {
-                    return res.status(400).json({ error: 'Alamat pengiriman (Provinsi, Kabupaten/Kota, Kecamatan, Detail Alamat) & pilihan kurir (J&T / JNE) wajib dilengkapi.' });
+                    return res.status(400).json({ error: 'Alamat pengiriman (Provinsi, Kabupaten/Kota, Kecamatan, Detail Alamat) & pilihan kurir (J&T / JNE / POS) wajib dilengkapi.' });
                 }
                 const shippingCost = serverShipping.hasShippingQuestion ? serverShipping.shippingCost : 0;
                 const normalizedAnswers = { ...answers };
@@ -4508,7 +4508,7 @@ KELUARKAN HANYA JSON MURNI TANPA MARKDOWN:
                             ...(t === 'shipping_address' ? {
                                 originLabel: 'Kab. Temanggung, Jawa Tengah',
                                 weightPerItemGram: Math.max(50, Math.min(5000, parseInt(it?.weightPerItemGram, 10) || 300)),
-                                couriers: ['jnt', 'jne']
+                                couriers: ['jnt', 'jne', 'pos']
                             } : {})
                         };
                     });

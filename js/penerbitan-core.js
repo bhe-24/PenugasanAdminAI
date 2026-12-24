@@ -1935,7 +1935,7 @@ export function drawPosterSlide2(canvas, cfg = {}, assets = {}) {
     ctx.textBaseline = 'alphabetic';
     ctx.font = '500 14px "Plus Jakarta Sans", sans-serif';
     ctx.fillText('Pembayaran QRIS Otomatis &', qCenterX, qrY + qrBoxSize + 84);
-    ctx.fillText('Cek Ongkir Langsung (J&T / JNE)', qCenterX, qrY + qrBoxSize + 105);
+    ctx.fillText('Cek Ongkir Langsung (J&T / JNE / POS)', qCenterX, qrY + qrBoxSize + 105);
 
     // Kolom Kanan: Tersedia di Shopee & Kanal Resmi
     const rx = px + 458;
@@ -2012,8 +2012,8 @@ export function drawPosterSlide2(canvas, cfg = {}, assets = {}) {
 
     // Baris info tambahan ringkas (Pre-Order / Edisi)
     const noteStr = poOn && formatPreorderDateRange(cfg.preorder?.start, cfg.preorder?.end)
-        ? `Periode PO: ${formatPreorderDateRange(cfg.preorder?.start, cfg.preorder?.end)} • Pengiriman J&T / JNE`
-        : `${cfg.halaman || '148'} halaman • ${cfg.jenisCover || 'Softcover'} • Pengiriman J&T / JNE`;
+        ? `Periode PO: ${formatPreorderDateRange(cfg.preorder?.start, cfg.preorder?.end)} • J&T / JNE / POS`
+        : `${cfg.halaman || '148'} halaman • ${cfg.jenisCover || 'Softcover'} • J&T / JNE / POS`;
     ctx.fillStyle = p.muted;
     ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'left';

@@ -20,7 +20,7 @@ const QUESTION_TYPES = [
     { value: 'date', label: 'Tanggal', icon: 'fa-calendar-day' },
     { value: 'time', label: 'Waktu', icon: 'fa-clock' },
     { value: 'file_image', label: 'Upload Gambar (Base64)', icon: 'fa-image' },
-    { value: 'shipping_address', label: 'Alamat & Ongkir (J&T / JNE)', icon: 'fa-truck-fast' },
+    { value: 'shipping_address', label: 'Alamat & Ongkir (J&T / JNE / POS)', icon: 'fa-truck-fast' },
     { value: 'title_desc', label: 'Judul & Deskripsi', icon: 'fa-heading' },
     { value: 'image_block', label: 'Blok Gambar (Base64)', icon: 'fa-photo-film' },
     { value: 'video_block', label: 'Video YouTube', icon: 'fa-brands fa-youtube' }
@@ -1452,8 +1452,8 @@ function renderItemCard(item, sec, iIdx, multiSec, sectionJumpOptionsHtml) {
         const wGram = Math.max(50, Math.min(5000, parseInt(item.weightPerItemGram, 10) || 300));
         bodyEditor = `
             <div style="padding:11px 12px; background:#eff6ff; border:1.5px dashed #93c5fd; border-radius:10px; font-size:0.78rem; color:#1e3a8a;">
-                <div style="font-weight:700; margin-bottom:4px;"><i class="fa-solid fa-truck-fast"></i> Alamat Wilayah Otomatis (Shopee-style) &amp; Ongkir J&amp;T / JNE</div>
-                <div style="color:#334155; margin-bottom:8px;">Dropdown berjenjang Provinsi &rarr; Kab/Kota &rarr; Kecamatan + kurir <b>J&amp;T Express (EZ)</b> &amp; <b>JNE (REG)</b> dari <b>${escHtml(item.originLabel || 'Kab. Temanggung, Jawa Tengah')}</b>. Ongkir otomatis masuk ke total tagihan QRIS.</div>
+                <div style="font-weight:700; margin-bottom:4px;"><i class="fa-solid fa-truck-fast"></i> Alamat Wilayah Otomatis (Shopee-style) &amp; Ongkir J&amp;T / JNE / POS</div>
+                <div style="color:#334155; margin-bottom:8px;">Dropdown berjenjang Provinsi &rarr; Kab/Kota &rarr; Kecamatan + tombol <b>Cek Ongkir</b> hemat kuota untuk kurir <b>J&amp;T Express</b>, <b>JNE</b>, &amp; <b>POS Indonesia</b> dari <b>${escHtml(item.originLabel || 'Kab. Temanggung, Jawa Tengah')}</b>.</div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <label class="fm-field-label" style="margin:0;">Berat per item/buku (gram):</label>
                     <input type="number" class="fm-input" min="50" max="5000" step="50" data-item-field="weightPerItemGram" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${wGram}" style="width:110px; padding:5px 8px; background:#fff;">
@@ -2886,7 +2886,7 @@ function bindEvents() {
                     if (t.value === 'shipping_address') {
                         item.originLabel = item.originLabel || 'Kab. Temanggung, Jawa Tengah';
                         item.weightPerItemGram = Math.max(50, Math.min(5000, parseInt(item.weightPerItemGram, 10) || 300));
-                        item.couriers = ['jnt', 'jne'];
+                        item.couriers = ['jnt', 'jne', 'pos'];
                     }
                     renderSectionsBuilder();
                 }
