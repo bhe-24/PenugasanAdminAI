@@ -332,12 +332,7 @@ function renderShippingCourierCards(item) {
     if (!wrap) return;
 
     if (!ans.provinceCode || !ans.regencyCode || !ans.districtCode) {
-        wrap.innerHTML = `
-            <div class="fm-courier-placeholder">
-                <i class="fa-solid fa-location-dot" style="color:#d97706;"></i>
-                Pilih <b>Provinsi</b>, <b>Kabupaten/Kota</b>, dan <b>Kecamatan</b> lalu klik tombol <b>Cek Ongkir</b> di atas.
-            </div>
-        `;
+        wrap.innerHTML = '';
         return;
     }
 
@@ -345,7 +340,7 @@ function renderShippingCourierCards(item) {
         wrap.innerHTML = `
             <div class="fm-courier-placeholder">
                 <i class="fa-solid fa-spinner fa-spin" style="color:#003366;"></i>
-                Mengambil tarif ongkir <b>J&amp;T Express</b>, <b>JNE</b>, &amp; <b>POS Indonesia</b> dari ${escHtml(item.originLabel || 'Kab. Temanggung, Jawa Tengah')}...
+                Mengecek tarif pengiriman...
             </div>
         `;
         return;
@@ -365,19 +360,14 @@ function renderShippingCourierCards(item) {
         wrap.innerHTML = `
             <div class="fm-courier-placeholder" style="border-color:#fcd34d; color:#92400e; background:#fffbeb;">
                 <i class="fa-solid fa-scale-balanced"></i>
-                Berat paket berubah menjadi <b>${wInfo.weightKg} kg</b>. Klik tombol <b>Cek Ongkir</b> di atas untuk memperbarui tarif.
+                Berat paket berubah menjadi <b>${wInfo.weightKg} kg</b>. Tekan tombol <b>Cek Ongkir</b> untuk memperbarui tarif.
             </div>
         `;
         return;
     }
 
     if (!rates.length) {
-        wrap.innerHTML = `
-            <div class="fm-courier-placeholder">
-                <i class="fa-solid fa-hand-pointer" style="color:#003366;"></i>
-                Klik tombol <b>Cek Ongkir (J&amp;T / JNE / POS)</b> di atas setelah alamat &amp; jumlah pesanan selesai diisi.
-            </div>
-        `;
+        wrap.innerHTML = '';
         return;
     }
 
@@ -406,11 +396,7 @@ function renderShippingCourierCards(item) {
                 </div>
             </label>
         `;
-    }).join('') + (st.source === 'rajaongkir_komerce' ? `
-        <div style="grid-column:1/-1; font-size:0.7rem; color:#059669; font-weight:600; display:flex; align-items:center; gap:5px;">
-            <i class="fa-solid fa-circle-check"></i> Tarif resmi live dari RajaOngkir (Komerce) &bull; tersimpan otomatis
-        </div>
-    ` : '');
+    }).join('');
 }
 
 function applyCourierSelectionToAnswer(item, rate) {
@@ -1155,14 +1141,21 @@ function renderQuestionForRespondent(item) {
             ? (val && !optTexts.includes(val) ? val : '')
             : (selectedArr.find(x => !optTexts.includes(x)) || '');
         const hasAnyPrice = Boolean(item.enablePricing) && opts.some(o => Number(o.price) > 0);
+        const normalizeOptBenefits = (opt) => {
+            if (Array.isArray(opt?.benefits)) return opt.benefits.map(x => String(x || '').trim()).filter(Boolean);
+            const raw = String(opt?.benefits || opt?.description || '').trim();
+            if (!raw) return [];
+            return raw.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
+        };
+        const hasRichCard = hasAnyPrice || Boolean(item.optionImageBase64) || opts.some(o => o.imageBase64 || normalizeOptBenefits(o).length > 0);
 
-        inputHtml = `<div style="display:flex; flex-direction:column; gap:8px;">
+        inputHtml = `<div style="display:flex; flex-direction:column; gap:${hasRichCard ? '10px' : '8px'};">
             ${opts.map(opt => {
                 const checked = isMulti ? selectedArr.includes(opt.text) : (val === opt.text);
                 const optPrice = hasAnyPrice ? Math.max(0, Math.round(Number(opt.price) || 0)) : 0;
                 const curQty = Math.max(1, Math.min(99, parseInt(quantitiesState[item.id]?.[opt.text], 10) || 1));
 
-                if (!hasAnyPrice) {
+                if (!hasRichCard) {
                     return `
                         <label class="fm-choice-label">
                             <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${item.id}" data-q-choice="${item.id}" value="${escHtml(opt.text)}" ${checked ? 'checked' : ''}>
@@ -1170,17 +1163,31 @@ function renderQuestionForRespondent(item) {
                         </label>
                     `;
                 }
+
+                const optImg = opt.imageBase64 || item.optionImageBase64 || '';
+                const benefits = normalizeOptBenefits(opt);
+                const badgeTxt = String(opt.badge || '').trim();
+
                 return `
-                    <div class="fm-choice-price-wrap">
-                        <label class="fm-choice-price-top">
-                            <span class="fm-choice-price-left">
-                                <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${item.id}" data-q-choice="${item.id}" value="${escHtml(opt.text)}" ${checked ? 'checked' : ''}>
-                                <span>${escHtml(opt.text)}</span>
-                            </span>
-                            ${optPrice > 0 ? `<span class="fm-price-pill">${formatRp(optPrice)}</span>` : `<span style="font-size:0.72rem;color:#64748b;">Gratis</span>`}
+                    <div class="fm-pkg-card ${checked ? 'is-selected' : ''}" data-pkg-card="${item.id}">
+                        <label class="fm-pkg-main">
+                            <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${item.id}" data-q-choice="${item.id}" value="${escHtml(opt.text)}" ${checked ? 'checked' : ''} style="margin-top:4px; accent-color:var(--fm-theme); flex-shrink:0;">
+                            ${optImg ? `<img class="fm-pkg-thumb" src="${optImg}" alt="${escHtml(opt.text)}">` : ''}
+                            <div class="fm-pkg-info">
+                                <div class="fm-pkg-title-row">
+                                    <span class="fm-pkg-title">${escHtml(opt.text)}</span>
+                                    ${badgeTxt ? `<span class="fm-pkg-badge">${escHtml(badgeTxt)}</span>` : ''}
+                                </div>
+                                ${benefits.length ? `
+                                    <ul class="fm-pkg-benefits">
+                                        ${benefits.map(b => `<li><i class="fa-solid fa-check"></i> <span>${escHtml(b)}</span></li>`).join('')}
+                                    </ul>
+                                ` : ''}
+                                <div class="fm-pkg-price">${optPrice > 0 ? formatRp(optPrice) : 'Gratis'}</div>
+                            </div>
                         </label>
                         ${item.enableQty && optPrice > 0 ? `
-                            <div class="fm-qty-bar ${checked ? '' : 'fm-hidden'}" data-qty-bar="${item.id}::${escHtml(opt.text)}">
+                            <div class="fm-qty-bar ${checked ? '' : 'fm-hidden'}" data-qty-bar="${item.id}::${escHtml(opt.text)}" style="margin-top:10px; padding-top:10px; border-top:1px dashed #cbd5e1;">
                                 <span>Jumlah:</span>
                                 <div class="fm-qty-stepper">
                                     <button type="button" class="fm-qty-btn" data-qty-step="-1" data-q-qty-id="${item.id}" data-q-qty-opt="${escHtml(opt.text)}" aria-label="Kurangi">-</button>
@@ -1318,10 +1325,8 @@ function renderQuestionForRespondent(item) {
                 </div>
 
                 <div>
-                    <label class="fm-field-label"><i class="fa-solid fa-truck-fast" style="color:#d97706;"></i> Cek Ongkir &amp; Pilih Kurir (J&amp;T / JNE / POS) ${reqStar}</label>
-                    <div class="fm-ship-action-bar">
-                        <span class="fm-ship-action-hint">Lengkapi alamat &amp; jumlah buku terlebih dahulu, lalu tekan <b>Cek Ongkir</b> agar hemat &amp; akurat.</span>
-                        <button type="button" class="fm-btn fm-btn-primary fm-btn-sm" data-ship-check-btn="${item.id}">
+                    <div class="fm-ship-action-bar" style="padding:0; border:none; background:transparent;">
+                        <button type="button" class="fm-btn fm-btn-primary" data-ship-check-btn="${item.id}" style="width:100%;">
                             <i class="fa-solid fa-magnifying-glass-dollar"></i> Cek Ongkir (J&amp;T / JNE / POS)
                         </button>
                     </div>
@@ -1737,7 +1742,15 @@ function bindViewerSectionEvents(sec, items) {
         checkBtn?.addEventListener('click', async () => {
             const cur = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? answersState[sItem.id] : {};
             if (!cur.provinceCode || !cur.regencyCode || !cur.districtCode) {
-                return Swal.fire('Alamat Belum Lengkap', 'Silakan pilih Provinsi, Kabupaten/Kota, dan Kecamatan terlebih dahulu sebelum menekan Cek Ongkir.', 'info');
+                return Swal.fire('Alamat Belum Lengkap', 'Silakan pilih Provinsi, Kabupaten/Kota, dan Kecamatan terlebih dahulu sebelum cek ongkir.', 'info');
+            }
+            const pricedReq = items.find(x => x.enablePricing && x.required && ['multiple_choice', 'checkboxes', 'dropdown'].includes(x.type));
+            if (pricedReq) {
+                const pv = answersState[pricedReq.id];
+                const hasPick = Array.isArray(pv) ? pv.length > 0 : Boolean(pv && String(pv).trim());
+                if (!hasPick) {
+                    return Swal.fire('Pilih Paket Buku', 'Silakan pilih paket buku & jumlah pesanan terlebih dahulu agar berat dan ongkir dihitung akurat.', 'info');
+                }
             }
             await fetchShippingRatesClient(sItem, invalidateUnpaidOrder);
         });
@@ -1801,6 +1814,10 @@ function bindViewerSectionEvents(sec, items) {
                 if (!el.checked) answersState[qId] = list.filter(x => x !== el.value);
                 else answersState[qId] = list;
             }
+            root.querySelectorAll(`[data-pkg-card="${qId}"]`).forEach(card => {
+                const inp = card.querySelector('[data-q-choice]');
+                card.classList.toggle('is-selected', Boolean(inp?.checked));
+            });
             syncItemQtyBars(qId);
             syncShippingWeightChanges();
             saveRespondentDraftLocal();

@@ -1375,6 +1375,16 @@ function renderItemCard(item, sec, iIdx, multiSec, sectionJumpOptionsHtml) {
                                 <i class="fa-solid fa-xmark"></i>
                             </button>
                         ` : ''}
+                        ${item.enablePricing && item.type !== 'dropdown' ? `
+                            <div style="flex:1 0 100%; display:flex; gap:6px; flex-wrap:wrap; align-items:center; padding-left:26px;">
+                                <input type="text" class="fm-input" data-opt-benefits="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${escHtml(Array.isArray(opt.benefits) ? opt.benefits.join(', ') : (opt.benefits || ''))}" placeholder="Isi paket / bonus (pisah koma, mis: 1x Buku, Free Bookmark)" style="flex:2 1 180px; padding:5px 8px; font-size:0.74rem;">
+                                <input type="text" class="fm-input" data-opt-badge="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}" value="${escHtml(opt.badge || '')}" placeholder="Badge (Populer)" style="flex:0 1 110px; padding:5px 8px; font-size:0.74rem;">
+                                <label class="fm-btn fm-btn-outline fm-btn-sm" style="cursor:pointer; font-size:0.72rem; padding:5px 8px;">
+                                    <i class="fa-regular fa-image"></i> ${opt.imageBase64 ? 'Ganti Foto' : 'Foto'}
+                                    <input type="file" accept="image/*" hidden data-opt-imgfile="${opt.id}" data-sec-id="${sec.id}" data-item-id="${item.id}">
+                                </label>
+                            </div>
+                        ` : ''}
                     </div>
                 `).join('')}
                 ${item.allowOther ? `
@@ -2856,6 +2866,16 @@ function bindEvents() {
                     opt.price = Math.max(0, Math.round(Number(t.value) || 0));
                     refreshPaymentPanelsAndPreviews();
                 }
+            } else if (t.dataset.optBenefits) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                const opt = item?.options?.find(o => o.id === t.dataset.optBenefits);
+                if (opt) opt.benefits = t.value.split(/[\n,]+/).map(x => x.trim()).filter(Boolean);
+            } else if (t.dataset.optBadge) {
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                const opt = item?.options?.find(o => o.id === t.dataset.optBadge);
+                if (opt) opt.badge = t.value.trim();
             } else if (t.dataset.gridList) {
                 const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
                 const item = sec?.items.find(i => i.id === t.dataset.itemId);
@@ -2921,6 +2941,16 @@ function bindEvents() {
                 const item = sec?.items.find(i => i.id === t.dataset.itemImgfile);
                 if (item) {
                     item.imageBase64 = await compressImageToBase64(file, 840, 180000);
+                    renderSectionsBuilder();
+                }
+            } else if (t.dataset.optImgfile) {
+                const file = t.files?.[0];
+                if (!file) return;
+                const sec = activeForm.sections.find(s => s.id === t.dataset.secId);
+                const item = sec?.items.find(i => i.id === t.dataset.itemId);
+                const opt = item?.options?.find(o => o.id === t.dataset.optImgfile);
+                if (opt) {
+                    opt.imageBase64 = await compressImageToBase64(file, 260, 48000);
                     renderSectionsBuilder();
                 }
             }
