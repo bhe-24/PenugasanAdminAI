@@ -359,13 +359,13 @@
 
                     <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;">
                         <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlS1">
-                            <i class="fa-solid fa-download"></i> Unduh Slide 1 (PNG HD)
+                            <i class="fa-solid fa-download"></i> Unduh Slide 1 (PNG Ultra HD)
                         </button>
                         <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlS2">
-                            <i class="fa-solid fa-download"></i> Unduh Slide 2 (PNG HD)
+                            <i class="fa-solid fa-download"></i> Unduh Slide 2 (PNG Ultra HD)
                         </button>
                         <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnDlBoth">
-                            <i class="fa-solid fa-layer-group"></i> Unduh Keduanya
+                            <i class="fa-solid fa-layer-group"></i> Unduh Keduanya (Ultra HD)
                         </button>
                         <button type="button" class="pub-btn pub-btn-gold pub-btn-sm" id="btnSaveArchive">
                             <i class="fa-solid fa-box-archive"></i> Simpan ke Arsip Poster
@@ -443,6 +443,9 @@
             drawPosterSlide1,
             drawPosterSlide2,
             drawPosterPascaproduksi,
+            renderHdCanvas,
+            downloadCanvasHd,
+            CANVAS_BASE_SIZE,
             loadPublishingCatalog,
             patchCatalogBook,
             loadPosterArchives,
@@ -487,6 +490,10 @@
         let bmDataUrl = '';
         let gcDataUrl = '';
         let exDataUrl = '';
+        const hdImg = { cover: '', layoutLeft: '', layoutRight: '', bm: '', gc: '', ex: '' };
+        async function compressWithHd(f, w, q, max) {
+            return Promise.all([compressImageFile(f, w, q, max), compressImageFile(f, 2400, 0.95, 8000000)]);
+        }
         let selectedBookOrderFormSlug = '';
         let selectedBookOrderFormUrl = '';
         let editingArchiveId = null;
@@ -642,7 +649,7 @@
                 s1Stage.classList.remove('pub-hidden');
                 s2Stage.classList.add('pub-hidden');
                 s1Label.textContent = 'Praproduksi — Segera Terbit (1 Slide)';
-                btnDlS1.innerHTML = '<i class="fa-solid fa-download"></i> Unduh Poster Praproduksi (PNG HD)';
+                btnDlS1.innerHTML = '<i class="fa-solid fa-download"></i> Unduh Poster Praproduksi (PNG Ultra HD)';
                 btnDlS2.classList.add('pub-hidden');
                 btnDlBoth.classList.add('pub-hidden');
             } else if (isPasca) {
@@ -650,7 +657,7 @@
                 s1Stage.classList.remove('pub-hidden');
                 s2Stage.classList.add('pub-hidden');
                 s1Label.textContent = 'Pascaproduksi — Intip Layout Buku (1 Slide)';
-                btnDlS1.innerHTML = '<i class="fa-solid fa-download"></i> Unduh Poster Pascaproduksi (PNG HD)';
+                btnDlS1.innerHTML = '<i class="fa-solid fa-download"></i> Unduh Poster Pascaproduksi (PNG Ultra HD)';
                 btnDlS2.classList.add('pub-hidden');
                 btnDlBoth.classList.add('pub-hidden');
             } else {
@@ -658,7 +665,7 @@
                 s1Stage.classList.remove('pub-hidden');
                 s2Stage.classList.remove('pub-hidden');
                 s1Label.textContent = 'Slide 1 — Telah Terbit & Harga';
-                btnDlS1.innerHTML = '<i class="fa-solid fa-download"></i> Unduh Slide 1 (PNG HD)';
+                btnDlS1.innerHTML = '<i class="fa-solid fa-download"></i> Unduh Slide 1 (PNG Ultra HD)';
                 btnDlS2.classList.remove('pub-hidden');
                 btnDlBoth.classList.remove('pub-hidden');
                 document.querySelectorAll('[data-view]').forEach(x => {
@@ -687,12 +694,12 @@
 
         async function refreshImageAssets() {
             const [cImg, lImg, rImg, bImg, gImg, eImg] = await Promise.all([
-                loadImageSafe(coverDataUrl),
-                loadImageSafe(layoutLeftDataUrl),
-                loadImageSafe(layoutRightDataUrl),
-                loadImageSafe(bmDataUrl),
-                loadImageSafe(gcDataUrl),
-                loadImageSafe(exDataUrl)
+                loadImageSafe(hdImg.cover || coverDataUrl),
+                loadImageSafe(hdImg.layoutLeft || layoutLeftDataUrl),
+                loadImageSafe(hdImg.layoutRight || layoutRightDataUrl),
+                loadImageSafe(hdImg.bm || bmDataUrl),
+                loadImageSafe(hdImg.gc || gcDataUrl),
+                loadImageSafe(hdImg.ex || exDataUrl)
             ]);
             imgCache.coverImg = cImg;
             imgCache.layoutLeftImg = lImg;
@@ -788,6 +795,10 @@
             bmDataUrl = book.addons?.bookmark?.image || '';
             gcDataUrl = book.addons?.ganci?.image || '';
             exDataUrl = book.addons?.extra?.image || '';
+            hdImg.cover = '';
+            hdImg.bm = '';
+            hdImg.gc = '';
+            hdImg.ex = '';
 
             document.getElementById('aBmOn').checked = Boolean(book.addons?.bookmark?.enabled);
             document.getElementById('aBmLabel').value = book.addons?.bookmark?.label || 'bookmark';
@@ -963,6 +974,12 @@
                         bmDataUrl = a.bookmarkImage || '';
                         gcDataUrl = a.ganciImage || '';
                         exDataUrl = a.extraImage || '';
+                        hdImg.cover = '';
+                        hdImg.layoutLeft = '';
+                        hdImg.layoutRight = '';
+                        hdImg.bm = '';
+                        hdImg.gc = '';
+                        hdImg.ex = '';
                         await refreshImageAssets();
                         switchTab('editor');
                     } else if (btn.dataset.aact === 'copy') {
@@ -1052,11 +1069,14 @@
         document.getElementById('pCoverFile').onchange = async (e) => {
             const f = e.target.files?.[0];
             if (!f) return;
-            coverDataUrl = await compressImageFile(f, 820, 0.88, 320000);
+            const [s, h] = await compressWithHd(f, 820, 0.88, 320000);
+            coverDataUrl = s;
+            hdImg.cover = h;
             await refreshImageAssets();
         };
         document.getElementById('btnClearCover').onclick = async () => {
             coverDataUrl = '';
+            hdImg.cover = '';
             document.getElementById('pCoverFile').value = '';
             await refreshImageAssets();
         };
@@ -1070,51 +1090,75 @@
         };
         document.getElementById('aBmFile').onchange = async (e) => {
             const f = e.target.files?.[0];
-            if (f) { bmDataUrl = await compressImageFile(f, 520, 0.86, 180000); await refreshImageAssets(); }
+            if (f) { const [s, h] = await compressWithHd(f, 520, 0.86, 180000); bmDataUrl = s; hdImg.bm = h; await refreshImageAssets(); }
         };
         document.getElementById('aGcFile').onchange = async (e) => {
             const f = e.target.files?.[0];
-            if (f) { gcDataUrl = await compressImageFile(f, 480, 0.86, 160000); await refreshImageAssets(); }
+            if (f) { const [s, h] = await compressWithHd(f, 480, 0.86, 160000); gcDataUrl = s; hdImg.gc = h; await refreshImageAssets(); }
         };
         document.getElementById('aExFile').onchange = async (e) => {
             const f = e.target.files?.[0];
-            if (f) { exDataUrl = await compressImageFile(f, 520, 0.86, 180000); await refreshImageAssets(); }
+            if (f) { const [s, h] = await compressWithHd(f, 520, 0.86, 180000); exDataUrl = s; hdImg.ex = h; await refreshImageAssets(); }
         };
 
         document.getElementById('pLayoutLeftFile').onchange = async (e) => {
             const f = e.target.files?.[0];
             if (!f) return;
-            layoutLeftDataUrl = await compressImageFile(f, 820, 0.88, 320000);
+            const [s, h] = await compressWithHd(f, 820, 0.88, 320000);
+            layoutLeftDataUrl = s;
+            hdImg.layoutLeft = h;
             await refreshImageAssets();
         };
         document.getElementById('btnClearLayoutLeft').onclick = async () => {
             layoutLeftDataUrl = '';
+            hdImg.layoutLeft = '';
             document.getElementById('pLayoutLeftFile').value = '';
             await refreshImageAssets();
         };
         document.getElementById('pLayoutRightFile').onchange = async (e) => {
             const f = e.target.files?.[0];
             if (!f) return;
-            layoutRightDataUrl = await compressImageFile(f, 820, 0.88, 320000);
+            const [s, h] = await compressWithHd(f, 820, 0.88, 320000);
+            layoutRightDataUrl = s;
+            hdImg.layoutRight = h;
             await refreshImageAssets();
         };
         document.getElementById('btnClearLayoutRight').onclick = async () => {
             layoutRightDataUrl = '';
+            hdImg.layoutRight = '';
             document.getElementById('pLayoutRightFile').value = '';
             await refreshImageAssets();
         };
 
-        document.getElementById('btnDlS1').onclick = () => {
+        async function withHdBusy(title, task) {
+            Swal.fire({ title, html: 'Merender ulang dalam resolusi super tinggi (3240×4050 px)…', allowOutsideClick: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
+            await new Promise(r => setTimeout(r, 60));
+            try { await task(); Swal.close(); } catch (err) { console.error(err); Swal.fire('Gagal Mengunduh', err.message || String(err), 'error'); }
+        }
+        function getPosterDrawFn(slot) {
+            if (activeStage === 'praproduksi') return drawPosterPraproduksi;
+            if (activeStage === 'pascaproduksi') return drawPosterPascaproduksi;
+            return slot === 2 ? drawPosterSlide2 : drawPosterSlide1;
+        }
+        function renderPosterHd(slot) {
+            return renderHdCanvas(getPosterDrawFn(slot), CANVAS_BASE_SIZE.poster.w, CANVAS_BASE_SIZE.poster.h, buildConfigFromForm(), imgCache);
+        }
+
+        document.getElementById('btnDlS1').onclick = () => withHdBusy('Menyiapkan Poster Ultra HD...', async () => {
             const slug = slugFile(document.getElementById('pJudul').value);
             const suffix = activeStage === 'produksi' ? 'produksi-slide1' : activeStage;
-            triggerDataUrlDownload(c1.toDataURL('image/png'), `${slug}-${suffix}.png`);
-        };
-        document.getElementById('btnDlS2').onclick = () => triggerDataUrlDownload(c2.toDataURL('image/png'), `${slugFile(document.getElementById('pJudul').value)}-produksi-slide2.png`);
-        document.getElementById('btnDlBoth').onclick = () => {
+            await downloadCanvasHd(renderPosterHd(1), `${slug}-${suffix}-ultra-hd.png`);
+        });
+        document.getElementById('btnDlS2').onclick = () => withHdBusy('Menyiapkan Slide 2 Ultra HD...', async () => {
             const slug = slugFile(document.getElementById('pJudul').value);
-            triggerDataUrlDownload(c1.toDataURL('image/png'), `${slug}-produksi-slide1.png`);
-            setTimeout(() => triggerDataUrlDownload(c2.toDataURL('image/png'), `${slug}-produksi-slide2.png`), 350);
-        };
+            await downloadCanvasHd(renderPosterHd(2), `${slug}-produksi-slide2-ultra-hd.png`);
+        });
+        document.getElementById('btnDlBoth').onclick = () => withHdBusy('Menyiapkan 2 Poster Ultra HD...', async () => {
+            const slug = slugFile(document.getElementById('pJudul').value);
+            await downloadCanvasHd(renderPosterHd(1), `${slug}-produksi-slide1-ultra-hd.png`);
+            await new Promise(r => setTimeout(r, 400));
+            await downloadCanvasHd(renderPosterHd(2), `${slug}-produksi-slide2-ultra-hd.png`);
+        });
         document.getElementById('btnSaveArchive').onclick = saveToArchive;
         document.getElementById('btnSaveArchiveTop').onclick = saveToArchive;
 

@@ -272,10 +272,10 @@
                             <i class="fa-solid fa-stamp"></i> Simpan &amp; Legalisir ke Arsip (Aktifkan QR)
                         </button>
                         <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlPng">
-                            <i class="fa-solid fa-image"></i> Unduh PNG HD
+                            <i class="fa-solid fa-image"></i> Unduh PNG Ultra HD
                         </button>
                         <button type="button" class="pub-btn pub-btn-primary pub-btn-sm" id="btnDlPdf">
-                            <i class="fa-solid fa-file-pdf"></i> Unduh PDF Siap Cetak
+                            <i class="fa-solid fa-file-pdf"></i> Unduh PDF Super HD (A4)
                         </button>
                         <button type="button" class="pub-btn pub-btn-outline pub-btn-sm" id="btnCopyVerifyLink" disabled>
                             <i class="fa-solid fa-link"></i> Salin Link Verifikasi
@@ -318,6 +318,9 @@
             generateQrDataUrl,
             drawFormalCertificate,
             drawNonformalCertificate,
+            renderHdCanvas,
+            downloadCanvasHd,
+            CANVAS_BASE_SIZE,
             loadPublishingCatalog,
             loadCertificateArchives,
             saveCertificateArchive,
@@ -424,6 +427,24 @@
             } else {
                 drawNonformalCertificate(canvasCert, cfg, imgCache);
             }
+        }
+
+        let renderQueued = false;
+        function scheduleRenderCert() {
+            if (renderQueued) return;
+            renderQueued = true;
+            requestAnimationFrame(() => { renderQueued = false; renderCert(); });
+        }
+        function renderCertHd() {
+            const cfg = buildCertConfig();
+            const isFormal = certStyle === 'formal';
+            const base = isFormal ? CANVAS_BASE_SIZE.formal : CANVAS_BASE_SIZE.nonformal;
+            return renderHdCanvas(isFormal ? drawFormalCertificate : drawNonformalCertificate, base.w, base.h, cfg, imgCache);
+        }
+        async function withHdBusy(title, task) {
+            Swal.fire({ title, html: 'Merender ulang dalam resolusi super tinggi (±420 dpi)…', allowOutsideClick: false, showConfirmButton: false, didOpen: () => Swal.showLoading() });
+            await new Promise(r => setTimeout(r, 60));
+            try { await task(); Swal.close(); } catch (err) { console.error(err); Swal.fire('Gagal Mengunduh', err.message || String(err), 'error'); }
         }
 
         function renderCertPalettes() {
@@ -539,15 +560,18 @@
             }
         }
 
-        function downloadPdf() {
+        async function downloadPdf() {
             const { jsPDF } = window.jspdf || {};
             if (!jsPDF) return Swal.fire('Error', 'Pustaka jsPDF gagal dimuat.', 'error');
-            const isLandscape = certStyle === 'nonformal';
-            const pdf = new jsPDF({ orientation: isLandscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
-            const w = isLandscape ? 297 : 210;
-            const h = isLandscape ? 210 : 297;
-            pdf.addImage(canvasCert.toDataURL('image/jpeg', 0.94), 'JPEG', 0, 0, w, h);
-            pdf.save(`sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}.pdf`);
+            await withHdBusy('Menyiapkan PDF Super HD...', async () => {
+                const hd = renderCertHd();
+                const isLandscape = certStyle === 'nonformal';
+                const pdf = new jsPDF({ orientation: isLandscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4', compress: true });
+                const w = isLandscape ? 297 : 210;
+                const h = isLandscape ? 210 : 297;
+                pdf.addImage(hd.toDataURL('image/jpeg', 0.97), 'JPEG', 0, 0, w, h, undefined, 'NONE');
+                pdf.save(`sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}.pdf`);
+            });
         }
 
         async function loadArchives() {
@@ -692,13 +716,14 @@
             applyBook(book || null);
         };
         ['cNomor', 'cTanggal', 'cJudul', 'cPenulis', 'cWarga', 'cAlamat', 'cJenis', 'cHalaman', 'cUkuran', 'cCoverType', 'cBulanTerbit', 'cTempat', 'cQrcbn', 'cIsbn', 'cMou', 'cLisensi', 'cLegalitas', 'cOpening', 'cAppreciation', 'cSignerName', 'cSignerTitle', 'cSignerId', 'cReceipt'].forEach(id => {
-            document.getElementById(id).addEventListener('input', renderCert);
+            document.getElementById(id).addEventListener('input', scheduleRenderCert);
         });
         document.getElementById('cCoverFile').onchange = async (e) => {
             const f = e.target.files?.[0];
             if (f) {
-                coverDataUrl = await compressImageFile(f, 720, 0.86, 220000);
-                imgCache.coverImg = await loadImageSafe(coverDataUrl);
+                const [stored, hd] = await Promise.all([compressImageFile(f, 720, 0.86, 220000), compressImageFile(f, 2000, 0.95, 6000000)]);
+                coverDataUrl = stored;
+                imgCache.coverImg = await loadImageSafe(hd);
                 renderCert();
             }
         };
@@ -722,7 +747,10 @@
 
         document.getElementById('btnLegalize').onclick = legalizeAndArchive;
         document.getElementById('btnLegalizeTop').onclick = legalizeAndArchive;
-        document.getElementById('btnDlPng').onclick = () => triggerDataUrlDownload(canvasCert.toDataURL('image/png'), `sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}.png`);
+        document.getElementById('btnDlPng').onclick = () => withHdBusy('Menyiapkan PNG Ultra HD...', async () => {
+            const hd = renderCertHd();
+            await downloadCanvasHd(hd, `sertifikat-${certCategory}-${slugFile(document.getElementById('cJudul').value)}-ultra-hd.png`);
+        });
         document.getElementById('btnDlPdf').onclick = downloadPdf;
         document.getElementById('btnCopyVerifyLink').onclick = async () => {
             if (!activeVerifyUrl) return;

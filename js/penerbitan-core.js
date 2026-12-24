@@ -394,6 +394,7 @@ export function generateQrDataUrl(text, size = 260) {
         if (typeof window === 'undefined' || typeof window.QRCode === 'undefined') {
             return resolve(null);
         }
+        const renderSize = Math.max(1024, Math.round(Number(size) || 0));
         const holder = document.createElement('div');
         holder.style.position = 'fixed';
         holder.style.left = '-9999px';
@@ -402,8 +403,8 @@ export function generateQrDataUrl(text, size = 260) {
         try {
             new window.QRCode(holder, {
                 text: String(text || 'https://www.edu-cendekia.my.id'),
-                width: size,
-                height: size,
+                width: renderSize,
+                height: renderSize,
                 colorDark: '#0f172a',
                 colorLight: '#ffffff',
                 correctLevel: window.QRCode.CorrectLevel.M
@@ -714,6 +715,624 @@ function truncateLineToWidth(ctx, text, maxWidth) {
         out = out.slice(0, -1);
     }
     return out.trimEnd() + '...';
+}
+
+/* ============================================================
+   HD RENDER ENGINE (SUPER HD EXPORT + SHADOW SCALING)
+   ============================================================ */
+export const HD_EXPORT_TARGET_SCALE = 3;
+const HD_MAX_CANVAS_PIXELS = 16000000;
+const HD_MAX_CANVAS_SIDE = 8192;
+export const CANVAS_BASE_SIZE = {
+    poster: { w: 1080, h: 1350 },
+    formal: { w: 1240, h: 1754 },
+    nonformal: { w: 1600, h: 1131 }
+};
+
+export function getSafeExportScale(baseW, baseH, target = HD_EXPORT_TARGET_SCALE) {
+    const byArea = Math.sqrt(HD_MAX_CANVAS_PIXELS / Math.max(1, baseW * baseH));
+    const bySide = HD_MAX_CANVAS_SIDE / Math.max(baseW, baseH);
+    return Math.max(1, Math.min(target, byArea, bySide));
+}
+
+function installShadowScaling(ctx, scale) {
+    const proto = Object.getPrototypeOf(ctx);
+    ['shadowBlur', 'shadowOffsetX', 'shadowOffsetY'].forEach((prop) => {
+        const desc = Object.getOwnPropertyDescriptor(proto, prop);
+        if (!desc || typeof desc.set !== 'function' || typeof desc.get !== 'function') return;
+        Object.defineProperty(ctx, prop, {
+            configurable: true,
+            enumerable: true,
+            get() { return desc.get.call(this) / scale; },
+            set(v) { desc.set.call(this, (Number(v) || 0) * scale); }
+        });
+    });
+}
+
+function setupScaledCanvas(canvas, baseW, baseH, renderScale = 1) {
+    const s = Math.max(1, Number(renderScale) || 1);
+    canvas.width = Math.round(baseW * s);
+    canvas.height = Math.round(baseH * s);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(s, 0, 0, s, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    try { ctx.imageSmoothingQuality = 'high'; } catch (_) {}
+    installShadowScaling(ctx, s);
+    return ctx;
+}
+
+export function renderHdCanvas(drawFn, baseW, baseH, cfg = {}, assets = {}, targetScale = HD_EXPORT_TARGET_SCALE) {
+    const scale = getSafeExportScale(baseW, baseH, targetScale);
+    const off = document.createElement('canvas');
+    drawFn(off, { ...cfg, renderScale: scale }, assets);
+    return off;
+}
+
+export function downloadCanvasHd(canvas, filename, type = 'image/png', quality = 0.98) {
+    return new Promise((resolve) => {
+        const finish = (url, revoke) => {
+            const a = document.createElement('a');
+            a.download = filename;
+            a.href = url;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            if (revoke) setTimeout(() => URL.revokeObjectURL(url), 8000);
+            resolve(true);
+        };
+        if (typeof canvas.toBlob === 'function') {
+            canvas.toBlob((blob) => {
+                if (!blob) return finish(canvas.toDataURL(type, quality), false);
+                finish(URL.createObjectURL(blob), true);
+            }, type, quality);
+        } else {
+            finish(canvas.toDataURL(type, quality), false);
+        }
+    });
+}
+
+/* ============================================================
+   ORNAMEN RESMI SERTIFIKAT (GUILLOCHÉ, BATIK, SEGEL, MIKROTEKS)
+   ============================================================ */
+function colorWithAlpha(color, alpha) {
+    const c = String(color || '').trim();
+    let m = c.match(/^#([0-9a-f]{3})$/i);
+    if (m) {
+        const [r, g, b] = m[1].split('').map(h => parseInt(h + h, 16));
+        return `rgba(${r},${g},${b},${alpha})`;
+    }
+    m = c.match(/^#([0-9a-f]{6})$/i);
+    if (m) {
+        const n = parseInt(m[1], 16);
+        return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+    }
+    return `rgba(15,36,64,${alpha})`;
+}
+
+function fillDiamond(ctx, x, y, size, fill, stroke = null, lineWidth = 1) {
+    ctx.beginPath();
+    ctx.moveTo(x, y - size);
+    ctx.lineTo(x + size, y);
+    ctx.lineTo(x, y + size);
+    ctx.lineTo(x - size, y);
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth; ctx.stroke(); }
+}
+
+function strokeSpiral(ctx, cx, cy, radius, startRad, turns = 1.4, dir = 1) {
+    const steps = 48;
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const r = radius * (1 - 0.82 * t);
+        const a = startRad + dir * t * turns * Math.PI * 2;
+        const x = cx + Math.cos(a) * r;
+        const y = cy + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+}
+
+function drawGuillocheRosette(ctx, cx, cy, opts = {}) {
+    const {
+        radius = 100, innerRadius = 30, petals = 16, strands = 8, layers = 2,
+        color = 'rgba(180,146,76,0.55)', lineWidth = 0.7
+    } = opts;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lineWidth;
+    const band = (radius - innerRadius) / Math.max(1, layers);
+    for (let L = 0; L < layers; L++) {
+        const rMid = innerRadius + band * (L + 0.5);
+        const amp = band * 0.5;
+        const pet = petals + L * Math.max(2, Math.round(petals / 3));
+        const steps = Math.max(360, pet * 30);
+        for (let k = 0; k < strands; k++) {
+            const phase = (k / strands) * Math.PI * 2;
+            ctx.beginPath();
+            for (let i = 0; i <= steps; i++) {
+                const t = (i / steps) * Math.PI * 2;
+                const r = rMid + amp * Math.sin(pet * t + phase) * (0.82 + 0.18 * Math.cos(2 * pet * t - phase));
+                const x = Math.cos(t) * r;
+                const y = Math.sin(t) * r;
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.closePath();
+            ctx.stroke();
+        }
+    }
+    ctx.restore();
+}
+
+function drawGuillocheRibbon(ctx, pathFn, opts = {}) {
+    const {
+        strands = 5, amp = 12, waves = 20, steps = 700, taper = true,
+        colors = ['rgba(180,146,76,0.55)'], lineWidth = 0.8
+    } = opts;
+    const pts = [];
+    for (let i = 0; i <= steps; i++) pts.push(pathFn(i / steps));
+    const normals = pts.map((p, i) => {
+        const a = pts[Math.max(0, i - 1)];
+        const b = pts[Math.min(steps, i + 1)];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy) || 1;
+        return { x: -dy / len, y: dx / len };
+    });
+    ctx.save();
+    ctx.lineWidth = lineWidth;
+    let ci = 0;
+    for (let k = 0; k < strands; k++) {
+        const phase = (k / strands) * Math.PI * 2;
+        for (const dir of [1, -1]) {
+            ctx.strokeStyle = colors[ci++ % colors.length];
+            ctx.beginPath();
+            for (let i = 0; i <= steps; i++) {
+                const t = i / steps;
+                const env = taper ? Math.pow(Math.sin(Math.PI * t), 0.7) : 1;
+                const off = dir * amp * env * Math.sin(t * waves * Math.PI * 2 + phase);
+                const x = pts[i].x + normals[i].x * off;
+                const y = pts[i].y + normals[i].y * off;
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+        }
+    }
+    ctx.restore();
+}
+
+function drawGuillocheBand(ctx, x1, y1, x2, y2, opts = {}) {
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const wavelength = opts.wavelength || 24;
+    drawGuillocheRibbon(ctx, (t) => ({ x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t }), {
+        ...opts,
+        taper: false,
+        waves: Math.max(1, Math.round(len / wavelength)),
+        steps: Math.max(200, Math.round(len / 2))
+    });
+}
+
+function drawKawungMotif(ctx, cx, cy, size, opts = {}) {
+    const { fill = 'rgba(180,146,76,0.5)', stroke = null, seed = null, dot = null, lineWidth = 1 } = opts;
+    ctx.save();
+    ctx.translate(cx, cy);
+    for (let i = 0; i < 4; i++) {
+        ctx.save();
+        ctx.rotate(Math.PI / 4 + i * (Math.PI / 2));
+        ctx.beginPath();
+        ctx.ellipse(0, -size * 0.5, size * 0.27, size * 0.46, 0, 0, Math.PI * 2);
+        if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+        if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth; ctx.stroke(); }
+        if (seed) {
+            ctx.beginPath();
+            ctx.ellipse(0, -size * 0.58, size * 0.07, size * 0.16, 0, 0, Math.PI * 2);
+            ctx.fillStyle = seed;
+            ctx.fill();
+        }
+        ctx.restore();
+    }
+    if (dot) {
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 0.09, 0, Math.PI * 2);
+        ctx.fillStyle = dot;
+        ctx.fill();
+    }
+    ctx.restore();
+}
+
+function drawKawungPattern(ctx, x, y, w, h, gap, opts = {}) {
+    const size = gap * 0.72;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    for (let yy = y; yy <= y + h + gap; yy += gap) {
+        for (let xx = x; xx <= x + w + gap; xx += gap) {
+            drawKawungMotif(ctx, xx, yy, size, opts);
+        }
+    }
+    ctx.restore();
+}
+
+function drawMegaMendung(ctx, cx, cy, scale = 1, opts = {}) {
+    const {
+        flip = false,
+        colors = ['#1d3a5f', '#efe3c4', '#b4924c', '#f6eed9', '#2b4c78', '#efe3c4'],
+        alpha = 0.92,
+        outline = '#0f2440'
+    } = opts;
+    const cloud = (s) => {
+        ctx.beginPath();
+        ctx.moveTo(-100 * s, 18 * s);
+        ctx.bezierCurveTo(-124 * s, -8 * s, -100 * s, -46 * s, -64 * s, -36 * s);
+        ctx.bezierCurveTo(-62 * s, -72 * s, -16 * s, -80 * s, 0, -50 * s);
+        ctx.bezierCurveTo(16 * s, -84 * s, 72 * s, -74 * s, 64 * s, -34 * s);
+        ctx.bezierCurveTo(100 * s, -44 * s, 124 * s, -8 * s, 100 * s, 18 * s);
+        ctx.bezierCurveTo(70 * s, 32 * s, 32 * s, 20 * s, 0, 28 * s);
+        ctx.bezierCurveTo(-32 * s, 20 * s, -70 * s, 32 * s, -100 * s, 18 * s);
+        ctx.closePath();
+    };
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(flip ? -scale : scale, scale);
+    ctx.globalAlpha = alpha;
+    for (let k = 0; k < colors.length; k++) {
+        ctx.save();
+        ctx.translate(0, -12 * (k / colors.length));
+        cloud(1 - k * 0.15);
+        ctx.fillStyle = colors[k];
+        ctx.fill();
+        if (k === 0) { ctx.strokeStyle = outline; ctx.lineWidth = 1.4 / scale; ctx.stroke(); }
+        ctx.restore();
+    }
+    ctx.strokeStyle = outline;
+    ctx.lineWidth = 2 / scale;
+    ctx.beginPath();
+    ctx.moveTo(100, 18);
+    ctx.bezierCurveTo(132, 30, 150, 10, 140, -8);
+    ctx.stroke();
+    strokeSpiral(ctx, 132, -4, 10, 0, 1.2, -1);
+    ctx.restore();
+}
+
+function drawLaurelArc(ctx, cx, cy, radius, startDeg, endDeg, opts = {}) {
+    const { color = '#b4924c', leafLen = 15, leafW = 5.5, count = 10, stemWidth = 1.4 } = opts;
+    const a0 = (startDeg * Math.PI) / 180;
+    const a1 = (endDeg * Math.PI) / 180;
+    const dirSign = a1 >= a0 ? 1 : -1;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = stemWidth;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, a0, a1, dirSign < 0);
+    ctx.stroke();
+    for (let i = 0; i < count; i++) {
+        const t = (i + 0.5) / count;
+        const a = a0 + (a1 - a0) * t;
+        const px = cx + Math.cos(a) * radius;
+        const py = cy + Math.sin(a) * radius;
+        const heading = a + dirSign * (Math.PI / 2);
+        const k = 0.6 + 0.4 * Math.sin(Math.PI * t);
+        const L = leafLen * k;
+        const W = leafW * k;
+        [-1, 1].forEach((side) => {
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(heading - Math.PI / 2 + side * 0.6);
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.quadraticCurveTo(W, L * 0.5, 0, L);
+            ctx.quadraticCurveTo(-W, L * 0.5, 0, 0);
+            ctx.fill();
+            ctx.restore();
+        });
+    }
+    ctx.beginPath();
+    ctx.arc(cx + Math.cos(a1) * radius, cy + Math.sin(a1) * radius, leafW * 0.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+}
+
+function drawTextOnArc(ctx, text, cx, cy, radius, centerDeg, opts = {}) {
+    const {
+        font = '800 9px "Plus Jakarta Sans", sans-serif', color = '#f3da7b',
+        bottom = false, letterSpacing = 1.12, maxAngleDeg = 160
+    } = opts;
+    const chars = Array.from(String(text || ''));
+    if (!chars.length) return;
+    ctx.save();
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    let widths = chars.map(ch => ctx.measureText(ch).width * letterSpacing);
+    let totalAng = widths.reduce((s, w) => s + w, 0) / radius;
+    const maxAng = (maxAngleDeg * Math.PI) / 180;
+    if (totalAng > maxAng) {
+        const m = font.match(/(\d+(?:\.\d+)?)px/);
+        if (m) {
+            const newSize = (parseFloat(m[1]) * maxAng) / totalAng;
+            ctx.font = font.replace(m[0], `${newSize.toFixed(2)}px`);
+            widths = chars.map(ch => ctx.measureText(ch).width * letterSpacing);
+            totalAng = widths.reduce((s, w) => s + w, 0) / radius;
+        }
+    }
+    const dir = bottom ? -1 : 1;
+    let ang = (centerDeg * Math.PI) / 180 - dir * totalAng / 2;
+    chars.forEach((ch, i) => {
+        const half = widths[i] / 2 / radius;
+        ang += dir * half;
+        ctx.save();
+        ctx.translate(cx + Math.cos(ang) * radius, cy + Math.sin(ang) * radius);
+        ctx.rotate(ang + dir * (Math.PI / 2));
+        ctx.fillText(ch, 0, 0);
+        ctx.restore();
+        ang += dir * half;
+    });
+    ctx.restore();
+}
+
+function drawGoldFoilSeal(ctx, cx, cy, R, opts = {}) {
+    const {
+        logoImg = null, topText = 'PT CENDEKIA AKSARA EDUKASI', bottomText = 'SERTIFIKAT RESMI',
+        centerLines = ['RESMI', 'CASE'], ribbons = true, ribbonColor = '#0f2440', ringColor = '#0f2440'
+    } = opts;
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (ribbons) {
+        [-1, 1].forEach((s) => {
+            ctx.beginPath();
+            ctx.moveTo(s * R * 0.12, R * 0.5);
+            ctx.lineTo(s * R * 0.58, R * 0.38);
+            ctx.lineTo(s * R * 0.78, R * 1.72);
+            ctx.lineTo(s * R * 0.52, R * 1.52);
+            ctx.lineTo(s * R * 0.34, R * 1.78);
+            ctx.closePath();
+            ctx.fillStyle = ribbonColor;
+            ctx.fill();
+            ctx.strokeStyle = '#c9a23a';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+            ctx.strokeStyle = 'rgba(232,203,120,0.8)';
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(s * R * 0.36, R * 0.55);
+            ctx.lineTo(s * R * 0.56, R * 1.6);
+            ctx.stroke();
+        });
+    }
+    const spikes = 44;
+    ctx.beginPath();
+    for (let i = 0; i <= spikes * 2; i++) {
+        const a = (i * Math.PI) / spikes;
+        const r = i % 2 === 0 ? R : R * 0.93;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r); else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    const foil = ctx.createLinearGradient(-R, -R, R, R);
+    foil.addColorStop(0, '#f6e08e');
+    foil.addColorStop(0.35, '#d4af37');
+    foil.addColorStop(0.6, '#f3da7b');
+    foil.addColorStop(1, '#9c781a');
+    ctx.fillStyle = foil;
+    ctx.fill();
+    ctx.strokeStyle = '#7d5f12';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(125,95,18,0.45)';
+    ctx.lineWidth = 0.6;
+    for (let i = 0; i < 120; i++) {
+        const a = (i / 120) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * R * 0.8, Math.sin(a) * R * 0.8);
+        ctx.lineTo(Math.cos(a) * R * 0.9, Math.sin(a) * R * 0.9);
+        ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.79, 0, Math.PI * 2);
+    ctx.fillStyle = ringColor;
+    ctx.fill();
+    ctx.strokeStyle = '#f3da7b';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.58, 0, Math.PI * 2);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    const fs = Math.max(6, R * 0.125);
+    drawTextOnArc(ctx, topText, 0, 0, R * 0.685, -90, { font: `800 ${fs}px "Plus Jakarta Sans", sans-serif`, color: '#f3da7b', maxAngleDeg: 150 });
+    drawTextOnArc(ctx, bottomText, 0, 0, R * 0.685, 90, { font: `800 ${fs}px "Plus Jakarta Sans", sans-serif`, color: '#f3da7b', bottom: true, maxAngleDeg: 150 });
+    fillDiamond(ctx, -R * 0.685, 0, fs * 0.38, '#f3da7b');
+    fillDiamond(ctx, R * 0.685, 0, fs * 0.38, '#f3da7b');
+    const inner = ctx.createRadialGradient(-R * 0.15, -R * 0.2, R * 0.05, 0, 0, R * 0.6);
+    inner.addColorStop(0, '#fbefc0');
+    inner.addColorStop(0.6, '#e0bd55');
+    inner.addColorStop(1, '#b08a2a');
+    ctx.beginPath();
+    ctx.arc(0, 0, R * 0.56, 0, Math.PI * 2);
+    ctx.fillStyle = inner;
+    ctx.fill();
+    drawGuillocheRosette(ctx, 0, 0, { radius: R * 0.54, innerRadius: R * 0.22, petals: 12, strands: 6, layers: 2, color: 'rgba(125,95,18,0.5)', lineWidth: 0.5 });
+    if (logoImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(0, 0, R * 0.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(0, 0, R * 0.27, 0, Math.PI * 2);
+        ctx.clip();
+        drawImageCoverFit(ctx, logoImg, -R * 0.27, -R * 0.27, R * 0.54, R * 0.54, 0.5);
+        ctx.restore();
+    } else if (Array.isArray(centerLines) && centerLines.length) {
+        ctx.fillStyle = '#0f2440';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `900 ${R * 0.17}px "Cinzel", Georgia, serif`;
+        const gap = R * 0.22;
+        const startY = -((centerLines.length - 1) * gap) / 2;
+        centerLines.forEach((ln, i) => ctx.fillText(String(ln), 0, startY + i * gap));
+    }
+    ctx.restore();
+}
+
+function drawInkStamp(ctx, cx, cy, R, opts = {}) {
+    const {
+        color = 'rgba(22,58,120,0.55)', topText = 'PT CENDEKIA AKSARA EDUKASI', bottomText = 'DEWAN REDAKSI',
+        centerTop = 'TERVERIFIKASI', centerMain = 'CASE', centerBottom = 'PENERBIT RESMI', rotateDeg = -12
+    } = opts;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate((rotateDeg * Math.PI) / 180);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 0.9;
+    ctx.beginPath(); ctx.arc(0, 0, R * 0.9, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(0, 0, R * 0.6, 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 60; i++) {
+        const a = (i / 60) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * R * 0.95, Math.sin(a) * R * 0.95, 0.7, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    const fs = Math.max(6, R * 0.15);
+    drawTextOnArc(ctx, topText, 0, 0, R * 0.75, -90, { font: `800 ${fs}px "Plus Jakarta Sans", sans-serif`, color, maxAngleDeg: 150 });
+    drawTextOnArc(ctx, bottomText, 0, 0, R * 0.75, 90, { font: `800 ${fs}px "Plus Jakarta Sans", sans-serif`, color, bottom: true, maxAngleDeg: 110 });
+    fillDiamond(ctx, -R * 0.75, 0, fs * 0.35, color);
+    fillDiamond(ctx, R * 0.75, 0, fs * 0.35, color);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${R * 0.13}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(centerTop, 0, -R * 0.26);
+    ctx.font = `900 ${R * 0.26}px "Cinzel", Georgia, serif`;
+    ctx.fillText(centerMain, 0, R * 0.02);
+    ctx.font = `700 ${R * 0.11}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(centerBottom, 0, R * 0.3);
+    ctx.restore();
+}
+
+function drawOrnateDivider(ctx, cx, cy, halfW, opts = {}) {
+    const { color = '#b4924c', accent = '#0f2440', wedges = true, lineWidth = 1.3 } = opts;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = lineWidth;
+    [-1, 1].forEach((s) => {
+        if (wedges && halfW > 70) {
+            ctx.beginPath();
+            ctx.moveTo(cx + s * 62, cy - 1.8);
+            ctx.lineTo(cx + s * halfW, cy);
+            ctx.lineTo(cx + s * 62, cy + 1.8);
+            ctx.closePath();
+            ctx.fill();
+            fillDiamond(ctx, cx + s * (halfW * 0.72), cy, 2.6, color);
+        }
+        ctx.beginPath();
+        ctx.moveTo(cx + s * 12, cy);
+        ctx.bezierCurveTo(cx + s * 26, cy - 15, cx + s * 44, cy - 15, cx + s * 50, cy - 5);
+        ctx.stroke();
+        strokeSpiral(ctx, cx + s * 45, cy - 6, 6, s > 0 ? 0 : Math.PI, 1.1, s > 0 ? -1 : 1);
+        ctx.beginPath();
+        ctx.moveTo(cx + s * 12, cy);
+        ctx.bezierCurveTo(cx + s * 26, cy + 15, cx + s * 44, cy + 15, cx + s * 50, cy + 5);
+        ctx.stroke();
+        strokeSpiral(ctx, cx + s * 45, cy + 6, 6, s > 0 ? 0 : Math.PI, 1.1, s > 0 ? 1 : -1);
+        ctx.beginPath();
+        ctx.arc(cx + s * 58, cy, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+    });
+    fillDiamond(ctx, cx, cy, 9, accent, color, 1.2);
+    fillDiamond(ctx, cx, cy, 3.6, color);
+    ctx.restore();
+}
+
+function drawCornerFlourish(ctx, x, y, sx, sy, size, color = '#c59d2f') {
+    const k = size / 100;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(sx * k, sy * k);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2.4 / k;
+    ctx.beginPath(); ctx.moveTo(0, 96); ctx.lineTo(0, 0); ctx.lineTo(96, 0); ctx.stroke();
+    ctx.lineWidth = 1.1 / k;
+    ctx.beginPath(); ctx.moveTo(8, 70); ctx.lineTo(8, 8); ctx.lineTo(70, 8); ctx.stroke();
+    ctx.lineWidth = 1.5 / k;
+    ctx.beginPath(); ctx.moveTo(16, 16); ctx.bezierCurveTo(42, 10, 66, 26, 58, 44); ctx.stroke();
+    strokeSpiral(ctx, 50, 40, 9, 0, 1.3, 1);
+    ctx.beginPath(); ctx.moveTo(16, 16); ctx.bezierCurveTo(10, 42, 26, 66, 44, 58); ctx.stroke();
+    strokeSpiral(ctx, 40, 50, 9, Math.PI / 2, 1.3, -1);
+    ctx.beginPath(); ctx.moveTo(58, 44); ctx.bezierCurveTo(72, 40, 82, 22, 96, 20); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(44, 58); ctx.bezierCurveTo(40, 72, 22, 82, 20, 96); ctx.stroke();
+    [[78, 12, 0.3], [12, 78, Math.PI / 2 - 0.3]].forEach(([lx, ly, rot]) => {
+        ctx.save();
+        ctx.translate(lx, ly);
+        ctx.rotate(rot);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 9, 3.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    });
+    drawKawungMotif(ctx, 30, 30, 10, { fill: color });
+    ctx.restore();
+}
+
+function drawTumpalVertical(ctx, x, yStart, yEnd, dir = 1, opts = {}) {
+    const { tooth = 26, depth = 11, color = 'rgba(180,146,76,0.55)', lineWidth = 0.9 } = opts;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = lineWidth;
+    for (let y = yStart; y + tooth <= yEnd; y += tooth) {
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + dir * depth, y + tooth / 2); ctx.lineTo(x, y + tooth); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x, y + tooth * 0.25); ctx.lineTo(x + dir * depth * 0.5, y + tooth / 2); ctx.lineTo(x, y + tooth * 0.75); ctx.stroke();
+        ctx.beginPath(); ctx.arc(x + dir * depth * 0.25, y + tooth / 2, 1.1, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+}
+
+function drawMicrotextLine(ctx, x1, x2, y, text = 'PT CENDEKIA AKSARA EDUKASI', opts = {}) {
+    const { size = 5.2, color = 'rgba(15,36,64,0.55)' } = opts;
+    ctx.save();
+    ctx.font = `700 ${size}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.beginPath();
+    ctx.rect(x1, y - size, x2 - x1, size * 2);
+    ctx.clip();
+    const unit = `${text} • `;
+    const w = Math.max(10, ctx.measureText(unit).width);
+    for (let x = x1; x < x2; x += w) ctx.fillText(unit, x, y);
+    ctx.restore();
+}
+
+function drawSecurityWaveField(ctx, x, y, w, h, opts = {}) {
+    const { gap = 14, amp = 5, color1 = 'rgba(140,110,50,0.075)', color2 = 'rgba(60,110,100,0.06)', lineWidth = 0.6 } = opts;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.lineWidth = lineWidth;
+    let i = 0;
+    for (let yy = y - gap; yy < y + h + gap; yy += gap, i++) {
+        [[color1, 0, 46], [color2, Math.PI, 31]].forEach(([col, ph, f]) => {
+            ctx.strokeStyle = col;
+            ctx.beginPath();
+            for (let xx = x; xx <= x + w; xx += 6) {
+                const yv = yy + amp * Math.sin(xx / f + i * 0.42 + ph) + amp * 0.45 * Math.sin(xx / (f * 0.37) - i * 0.8);
+                if (xx === x) ctx.moveTo(xx, yv); else ctx.lineTo(xx, yv);
+            }
+            ctx.stroke();
+        });
+    }
+    ctx.restore();
 }
 
 function drawBookSpineCrease(ctx, x, y, w, h) {
@@ -1290,9 +1909,7 @@ function drawKeychainMockup(ctx, cx, cy, radius, img, logoImg) {
    ============================================================ */
 export function drawPosterPraproduksi(canvas, cfg = {}, assets = {}) {
     if (!canvas) return;
-    canvas.width = 1080;
-    canvas.height = 1350;
-    const ctx = canvas.getContext('2d');
+    const ctx = setupScaledCanvas(canvas, 1080, 1350, cfg.renderScale);
     const p = cfg.palette || PUBLISHING_PALETTES[0];
     const dark = isDarkPalette(p);
     const authorDisplay = formatAuthorDisplay(cfg.penulis || 'Nama Penulis');
@@ -1442,9 +2059,7 @@ export function drawPosterPraproduksi(canvas, cfg = {}, assets = {}) {
    ============================================================ */
 export function drawPosterSlide1(canvas, cfg = {}, assets = {}) {
     if (!canvas) return;
-    canvas.width = 1080;
-    canvas.height = 1350;
-    const ctx = canvas.getContext('2d');
+    const ctx = setupScaledCanvas(canvas, 1080, 1350, cfg.renderScale);
     const p = cfg.palette || PUBLISHING_PALETTES[0];
     const dark = isDarkPalette(p);
     const authorDisplay = formatAuthorDisplay(cfg.penulis || 'Nama Penulis');
@@ -1785,9 +2400,7 @@ export function drawPosterSlide1(canvas, cfg = {}, assets = {}) {
    ============================================================ */
 export function drawPosterSlide2(canvas, cfg = {}, assets = {}) {
     if (!canvas) return;
-    canvas.width = 1080;
-    canvas.height = 1350;
-    const ctx = canvas.getContext('2d');
+    const ctx = setupScaledCanvas(canvas, 1080, 1350, cfg.renderScale);
     const p = cfg.palette || PUBLISHING_PALETTES[0];
     const dark = isDarkPalette(p);
     const authorDisplay = formatAuthorDisplay(cfg.penulis || 'Nama Penulis');
@@ -2031,9 +2644,7 @@ export function drawPosterSlide2(canvas, cfg = {}, assets = {}) {
    ============================================================ */
 export function drawPosterPascaproduksi(canvas, cfg = {}, assets = {}) {
     if (!canvas) return;
-    canvas.width = 1080;
-    canvas.height = 1350;
-    const ctx = canvas.getContext('2d');
+    const ctx = setupScaledCanvas(canvas, 1080, 1350, cfg.renderScale);
     const p = cfg.palette || PUBLISHING_PALETTES[0];
     const dark = isDarkPalette(p);
     const authorDisplay = formatAuthorDisplay(cfg.penulis || 'Nama Penulis');
@@ -2189,150 +2800,160 @@ export function drawPosterPascaproduksi(canvas, cfg = {}, assets = {}) {
    ============================================================ */
 export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
     if (!canvas) return;
-    canvas.width = 1240;
-    canvas.height = 1754;
-    const ctx = canvas.getContext('2d');
+    const ctx = setupScaledCanvas(canvas, 1240, 1754, cfg.renderScale);
     const isBuku = cfg.certCategory === 'buku';
+    const NAVY = '#0f2440';
+    const GOLD = '#b4924c';
+    const GOLD_LT = '#e8cb78';
 
-    // 1. Latar perkamen klasik krem lembut
+    // 1. Latar perkamen + batik kawung samar + gelombang pengaman guilloché
     const bgGrad = ctx.createRadialGradient(620, 820, 120, 620, 877, 1100);
     bgGrad.addColorStop(0, '#fdfaf1');
     bgGrad.addColorStop(0.65, '#f6eed9');
     bgGrad.addColorStop(1, '#eadbb9');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, 1240, 1754);
+    drawKawungPattern(ctx, 76, 76, 1088, 1602, 62, { fill: 'rgba(180,146,76,0.05)', seed: 'rgba(253,250,241,0.5)' });
+    drawSecurityWaveField(ctx, 76, 76, 1088, 1602);
 
-    // 2. Bingkai ornamen ganda guilloché geometris + roset sudut
-    ctx.save();
-    ctx.strokeStyle = '#0f2440';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(24, 24, 1192, 1706);
-    ctx.strokeStyle = '#b4924c';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(32, 32, 1176, 1690);
-    ctx.lineWidth = 2;
-    ctx.strokeRect(76, 76, 1088, 1602);
-
-    ctx.strokeStyle = 'rgba(155, 118, 52, 0.55)';
-    ctx.lineWidth = 1.6;
-    const step = 28;
-    for (let x = 44; x < 1196; x += step) {
-        ctx.beginPath();
-        ctx.moveTo(x, 54);
-        ctx.lineTo(x + step / 2, 39);
-        ctx.lineTo(x + step, 54);
-        ctx.lineTo(x + step / 2, 69);
-        ctx.closePath();
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(x, 1700);
-        ctx.lineTo(x + step / 2, 1685);
-        ctx.lineTo(x + step, 1700);
-        ctx.lineTo(x + step / 2, 1715);
-        ctx.closePath();
-        ctx.stroke();
-    }
-    for (let y = 76; y < 1678; y += step) {
-        ctx.beginPath();
-        ctx.moveTo(54, y);
-        ctx.lineTo(39, y + step / 2);
-        ctx.lineTo(54, y + step);
-        ctx.lineTo(69, y + step / 2);
-        ctx.closePath();
-        ctx.stroke();
-
-        ctx.beginPath();
-        ctx.moveTo(1186, y);
-        ctx.lineTo(1171, y + step / 2);
-        ctx.lineTo(1186, y + step);
-        ctx.lineTo(1201, y + step / 2);
-        ctx.closePath();
-        ctx.stroke();
-    }
-
-    // Roset sudut ganda formal (4 sudut)
-    const corners = [[76, 76], [1164, 76], [76, 1678], [1164, 1678]];
-    corners.forEach(([cx, cy]) => {
-        ctx.fillStyle = '#0f2440';
-        ctx.fillRect(cx - 10, cy - 10, 20, 20);
-        ctx.strokeStyle = '#d4af37';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(cx - 14, cy - 14, 28, 28);
-        ctx.fillStyle = '#d4af37';
-        ctx.beginPath();
-        ctx.arc(cx, cy, 4, 0, Math.PI * 2);
-        ctx.fill();
-    });
-    ctx.restore();
-
-    // 3. Pita gelombang puncak atas (guilloché wave sage-emas)
-    ctx.save();
-    for (let i = 0; i < 16; i++) {
-        const yOff = i * 6.5;
-        ctx.beginPath();
-        ctx.moveTo(140, 74 + yOff * 0.4);
-        ctx.bezierCurveTo(360, 175 + yOff, 500, 260 + yOff, 620, 250 + yOff);
-        ctx.bezierCurveTo(740, 260 + yOff, 880, 175 + yOff, 1100, 74 + yOff * 0.4);
-        ctx.strokeStyle = i % 2 === 0 ? 'rgba(94, 128, 108, 0.24)' : 'rgba(180, 146, 76, 0.22)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-    }
-    ctx.restore();
-
-    // 4. Watermark mandala konsentris di tengah halaman
-    ctx.save();
-    ctx.translate(620, 910);
-    ctx.strokeStyle = 'rgba(165, 130, 68, 0.14)';
-    ctx.lineWidth = 2.5;
-    for (let r = 120; r <= 430; r += 44) {
-        ctx.beginPath();
-        ctx.arc(0, 0, r, 0, Math.PI * 2);
-        ctx.stroke();
-    }
-    for (let a = 0; a < 16; a++) {
+    // 2. Watermark roset guilloché besar + logo samar
+    drawGuillocheRosette(ctx, 620, 930, { radius: 390, innerRadius: 160, petals: 24, strands: 7, layers: 3, color: 'rgba(165,130,68,0.11)', lineWidth: 0.8 });
+    drawGuillocheRosette(ctx, 620, 930, { radius: 150, innerRadius: 40, petals: 12, strands: 6, layers: 2, color: 'rgba(165,130,68,0.10)', lineWidth: 0.7 });
+    if (assets.logoImg) {
         ctx.save();
-        ctx.rotate((a * Math.PI) / 8);
-        ctx.beginPath();
-        ctx.ellipse(0, -290, 48, 130, 0, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(165, 130, 68, 0.11)';
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        ctx.globalAlpha = 0.07;
+        ctx.drawImage(assets.logoImg, 480, 790, 280, 280);
         ctx.restore();
     }
-    if (assets.logoImg) {
-        ctx.globalAlpha = 0.08;
-        ctx.drawImage(assets.logoImg, -155, -155, 310, 310);
-    }
-    ctx.restore();
 
-    // 5. Logo Medali Cendekia Aksara di atas Kop
+    // 3. Bingkai pita navy + tali guilloché emas + blok sudut kawung
+    const bandGrad = ctx.createLinearGradient(0, 0, 1240, 1754);
+    bandGrad.addColorStop(0, '#0b1c33');
+    bandGrad.addColorStop(0.5, '#173459');
+    bandGrad.addColorStop(1, '#0b1c33');
     ctx.save();
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#b4924c';
-    ctx.lineWidth = 5;
     ctx.beginPath();
-    ctx.arc(620, 168, 66, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    if (assets.logoImg) {
+    ctx.rect(24, 24, 1192, 1706);
+    ctx.rect(64, 64, 1112, 1626);
+    ctx.fillStyle = bandGrad;
+    ctx.fill('evenodd');
+    ctx.strokeStyle = '#d4af37';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(24, 24, 1192, 1706);
+    ctx.strokeRect(64, 64, 1112, 1626);
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(29, 29, 1182, 1696);
+    ctx.strokeRect(59, 59, 1122, 1636);
+    ctx.restore();
+    const rope = { amp: 7, wavelength: 22, strands: 3, colors: ['rgba(232,203,120,0.95)', 'rgba(196,160,74,0.8)'], lineWidth: 1 };
+    drawGuillocheBand(ctx, 66, 44, 1174, 44, rope);
+    drawGuillocheBand(ctx, 66, 1710, 1174, 1710, rope);
+    drawGuillocheBand(ctx, 44, 66, 44, 1688, rope);
+    drawGuillocheBand(ctx, 1196, 66, 1196, 1688, rope);
+    [[44, 44], [1196, 44], [44, 1710], [1196, 1710]].forEach(([x, y]) => {
         ctx.save();
-        ctx.beginPath();
-        ctx.arc(620, 168, 56, 0, Math.PI * 2);
-        ctx.clip();
-        drawImageCoverFit(ctx, assets.logoImg, 564, 112, 112, 112, 0.5);
+        ctx.fillStyle = NAVY;
+        ctx.fillRect(x - 20, y - 20, 40, 40);
+        ctx.strokeStyle = '#d4af37';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(x - 17, y - 17, 34, 34);
         ctx.restore();
+        drawKawungMotif(ctx, x, y, 14, { fill: GOLD_LT, seed: NAVY, dot: GOLD_LT });
+    });
+    ctx.save();
+    ctx.strokeStyle = NAVY;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(72, 72, 1096, 1610);
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(76, 76, 1088, 1602);
+    ctx.restore();
+    drawMicrotextLine(ctx, 72, 1168, 68, 'PT CENDEKIA AKSARA EDUKASI • SERTIFIKAT RESMI PENERBIT CENDEKIA AKSARA', { size: 4.4, color: 'rgba(15,36,64,0.6)' });
+    drawMicrotextLine(ctx, 72, 1168, 1686, 'DOKUMEN TERLEGALISIR • CASE VERIFIED • WWW.EDU-CENDEKIA.MY.ID', { size: 4.4, color: 'rgba(15,36,64,0.6)' });
+    drawTumpalVertical(ctx, 76, 124, 1530, 1);
+    drawTumpalVertical(ctx, 1164, 124, 1530, -1);
+
+    // 4. Awan Mega Mendung di kedua sudut atas
+    drawMegaMendung(ctx, 182, 150, 0.62);
+    drawMegaMendung(ctx, 1058, 150, 0.62, { flip: true });
+
+    // 5. Pita guilloché melengkung berliuk di bawah lambang (2 lapis)
+    const ribbonBase = (t) => {
+        const x = 250 + 740 * t;
+        const u = (x - 620) / 370;
+        return { x, y: 112 + 132 * (1 - u * u) };
+    };
+    drawGuillocheRibbon(ctx, ribbonBase, { strands: 6, amp: 15, waves: 16, steps: 900, colors: ['rgba(180,146,76,0.6)', 'rgba(94,128,108,0.5)', 'rgba(15,36,64,0.3)'], lineWidth: 0.8 });
+    drawGuillocheRibbon(ctx, (t) => { const p = ribbonBase(t); return { x: p.x, y: p.y + 22 }; }, { strands: 4, amp: 6, waves: 34, steps: 900, colors: ['rgba(180,146,76,0.5)', 'rgba(15,36,64,0.25)'], lineWidth: 0.6 });
+
+    // 6a. Medali lambang: roset guilloché + daun salam + segel bergerigi + teks melingkar
+    const MX = 620;
+    const MY = 180;
+    drawGuillocheRosette(ctx, MX, MY, { radius: 102, innerRadius: 76, petals: 30, strands: 8, layers: 1, color: 'rgba(180,146,76,0.65)', lineWidth: 0.6 });
+    drawLaurelArc(ctx, MX, MY, 93, 100, 220, { color: GOLD, leafLen: 15, leafW: 5.5, count: 11 });
+    drawLaurelArc(ctx, MX, MY, 93, 80, -40, { color: GOLD, leafLen: 15, leafW: 5.5, count: 11 });
+    ctx.save();
+    ctx.translate(MX, MY);
+    const sealSpikes = 40;
+    ctx.beginPath();
+    for (let i = 0; i <= sealSpikes * 2; i++) {
+        const a = (i * Math.PI) / sealSpikes;
+        const r = i % 2 === 0 ? 81 : 75;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r); else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+    }
+    ctx.closePath();
+    const medalFoil = ctx.createLinearGradient(-80, -80, 80, 80);
+    medalFoil.addColorStop(0, '#f6e08e');
+    medalFoil.addColorStop(0.4, '#c9a23a');
+    medalFoil.addColorStop(0.65, '#f1d77a');
+    medalFoil.addColorStop(1, '#94721c');
+    ctx.fillStyle = medalFoil;
+    ctx.fill();
+    ctx.strokeStyle = '#7d5f12';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 73, 0, Math.PI * 2);
+    ctx.fillStyle = NAVY;
+    ctx.fill();
+    ctx.strokeStyle = '#f3da7b';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 61, 0, Math.PI * 2);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+    drawTextOnArc(ctx, 'PT CENDEKIA AKSARA EDUKASI', MX, MY, 67, -90, { font: '800 8.6px "Plus Jakarta Sans", sans-serif', color: '#f3da7b', maxAngleDeg: 150 });
+    drawTextOnArc(ctx, 'DEWAN REDAKSI & PENERBITAN', MX, MY, 67, 90, { font: '800 8.6px "Plus Jakarta Sans", sans-serif', color: '#f3da7b', bottom: true, maxAngleDeg: 150 });
+    fillDiamond(ctx, MX - 67, MY, 3, '#f3da7b');
+    fillDiamond(ctx, MX + 67, MY, 3, '#f3da7b');
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(MX, MY, 59, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    if (assets.logoImg) {
+        ctx.beginPath();
+        ctx.arc(MX, MY, 55, 0, Math.PI * 2);
+        ctx.clip();
+        drawImageCoverFit(ctx, assets.logoImg, MX - 55, MY - 55, 110, 110, 0.5);
     }
     ctx.restore();
 
     // 6. Kop Lembaga & Judul Sertifikat
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#0f2440';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = NAVY;
     ctx.font = '800 24px "Cinzel", "Playfair Display", Georgia, serif';
-    ctx.fillText(String(cfg.publisherName || DEFAULT_PUBLISHER_NAME).toUpperCase(), 620, 274);
-    ctx.font = '700 20px "Cinzel", "Playfair Display", Georgia, serif';
+    ctx.fillText(String(cfg.publisherName || DEFAULT_PUBLISHER_NAME).toUpperCase(), 620, 306);
+    ctx.font = '700 19px "Cinzel", "Playfair Display", Georgia, serif';
     ctx.fillStyle = '#7c5f28';
-    ctx.fillText('DEWAN REDAKSI & PENERBITAN CENDEKIA AKSARA', 620, 304);
+    const subLabel = 'DEWAN REDAKSI & PENERBITAN CENDEKIA AKSARA';
+    ctx.fillText(subLabel, 620, 333);
+    const subW = ctx.measureText(subLabel).width;
+    fillDiamond(ctx, 620 - subW / 2 - 16, 326, 3.5, GOLD);
+    fillDiamond(ctx, 620 + subW / 2 + 16, 326, 3.5, GOLD);
 
     // Judul Besar
     ctx.fillStyle = '#111827';
@@ -2340,22 +2961,27 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
     ctx.fillText(
         isBuku ? 'SERTIFIKAT PENERBITAN KARYA' : 'SERTIFIKAT PENULIS RESMI',
         620,
-        378
+        390
     );
 
-    // Garis ganda formal penuh dari ujung ke ujung (x: 96..1144)
-    ctx.strokeStyle = '#0f2440';
+    // Garis ganda formal penuh dari ujung ke ujung (x: 96..1144) + ornamen tengah
+    ctx.strokeStyle = NAVY;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(96, 398);
-    ctx.lineTo(1144, 398);
+    ctx.moveTo(96, 408);
+    ctx.lineTo(1144, 408);
     ctx.stroke();
-    ctx.strokeStyle = '#b4924c';
+    ctx.strokeStyle = GOLD;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(96, 405);
-    ctx.lineTo(1144, 405);
+    ctx.moveTo(96, 415);
+    ctx.lineTo(1144, 415);
     ctx.stroke();
+    ctx.save();
+    ctx.fillStyle = '#f9f3e3';
+    ctx.fillRect(554, 398, 132, 26);
+    ctx.restore();
+    drawOrnateDivider(ctx, 620, 411.5, 66, { color: GOLD, accent: NAVY, wedges: false });
 
     // Paragraf pengantar
     ctx.fillStyle = '#1f2937';
@@ -2364,7 +2990,7 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
         ? 'Sebagai bukti pengesahan dan pencatatan karya sastra maupun literasi yang diterbitkan secara resmi melalui Penerbit Cendekia Aksara, dengan ini menerangkan bahwa:'
         : 'Sebagai bentuk pengakuan resmi atas dedikasi, kontribusi, dan penerbitan karya tulis bersama Penerbit Cendekia Aksara, dengan ini menerangkan bahwa:';
     const introLines = wrapTextLines(ctx, intro, 1020).slice(0, 2);
-    introLines.forEach((ln, i) => ctx.fillText(ln, 620, 442 + i * 28));
+    introLines.forEach((ln, i) => ctx.fillText(ln, 620, 452 + i * 28));
 
     // 7. Tabel Metadata Terstruktur (garis penuh ujung ke ujung + anti-tumpuk QR)
     const tableLeft = 96;
@@ -2380,7 +3006,7 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
     // Budget vertikal ketat agar baris terakhir + kalimat penutup selalu berhenti <= 1225 (jauh di atas QR y=1280)
     const rowPad = hasMouOrLisensi ? 9 : 11;
     const lineH = 24;
-    let curY = 508;
+    let curY = 514;
 
     const drawRow = (label, value, bold = false) => {
         ctx.textAlign = 'left';
@@ -2412,18 +3038,25 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
 
     const drawSectionHead = (text) => {
         const barTop = curY - 19;
-        ctx.fillStyle = 'rgba(15, 36, 64, 0.065)';
+        const headGrad = ctx.createLinearGradient(tableLeft, barTop, tableRight, barTop);
+        headGrad.addColorStop(0, 'rgba(15,36,64,0.11)');
+        headGrad.addColorStop(1, 'rgba(15,36,64,0.02)');
+        ctx.fillStyle = headGrad;
         ctx.fillRect(tableLeft, barTop, tableW, 30);
-        ctx.strokeStyle = '#b4924c';
+        ctx.fillStyle = NAVY;
+        ctx.fillRect(tableLeft, barTop, 4, 30);
+        ctx.strokeStyle = GOLD;
         ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.moveTo(tableLeft, barTop + 30);
         ctx.lineTo(tableRight, barTop + 30);
         ctx.stroke();
+        fillDiamond(ctx, tableRight - 16, barTop + 15, 4.5, GOLD);
+        fillDiamond(ctx, tableRight - 30, barTop + 15, 2.6, GOLD);
 
         ctx.textAlign = 'left';
         ctx.font = '700 17.5px "Cinzel", "Lora", Georgia, serif';
-        ctx.fillStyle = '#0f2440';
+        ctx.fillStyle = NAVY;
         ctx.fillText(text, labelX, barTop + 21);
         curY = barTop + 56;
     };
@@ -2482,6 +3115,23 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
         ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
         ctx.fillText('QR VERIFIKASI', 207, qrY + 95);
     }
+    ctx.save();
+    ctx.strokeStyle = NAVY;
+    ctx.lineWidth = 2;
+    [[108, qrY - 6, 1, 1], [306, qrY - 6, -1, 1], [108, qrY + 192, 1, -1], [306, qrY + 192, -1, -1]].forEach(([x, y, sx, sy]) => {
+        ctx.beginPath();
+        ctx.moveTo(x, y + sy * 22);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x + sx * 22, y);
+        ctx.stroke();
+    });
+    ctx.restore();
+    drawGoldFoilSeal(ctx, 482, qrY + 92, 72, {
+        logoImg: assets.logoImg,
+        topText: 'SERTIFIKAT RESMI',
+        bottomText: 'PENERBIT CENDEKIA AKSARA',
+        ribbonColor: NAVY
+    });
     ctx.textAlign = 'center';
     ctx.fillStyle = '#475569';
     ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
@@ -2499,27 +3149,14 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
         ctx.fillText(ln, sigCenterX, qrY + 46 + i * 24);
     });
 
-    // Cap bulat tipis penerbit
-    ctx.save();
-    ctx.translate(sigCenterX - 115, qrY + 132);
-    ctx.rotate(-12 * Math.PI / 180);
-    ctx.strokeStyle = 'rgba(0, 51, 102, 0.25)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(0, 0, 58, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, 48, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(0, 51, 102, 0.30)';
-    ctx.font = '800 10px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('CENDEKIA AKSARA', 0, -10);
-    ctx.font = '700 12px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('TERVERIFIKASI', 0, 8);
-    ctx.font = '600 9px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('DIVISI REDAKSI', 0, 24);
-    ctx.restore();
+    // Cap bulat resmi penerbit (ink stamp)
+    drawInkStamp(ctx, sigCenterX - 118, qrY + 128, 60, {
+        topText: 'PT CENDEKIA AKSARA EDUKASI',
+        bottomText: 'DIVISI REDAKSI',
+        centerTop: 'TERVERIFIKASI',
+        centerMain: 'CASE',
+        centerBottom: 'PENERBIT RESMI'
+    });
 
     if (assets.signatureImg) {
         ctx.drawImage(assets.signatureImg, sigCenterX - 115, qrY + 80, 230, 96);
@@ -2539,7 +3176,8 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
     ctx.font = '500 15px "Plus Jakarta Sans", sans-serif';
     ctx.fillText(cfg.signerId || 'Dewan Redaksi • PT Cendekia Aksara Edukasi', sigCenterX, qrY + 238);
 
-    // 11. Footer Legalitas CASE (garis penuh ujung ke ujung)
+    // 11. Footer Legalitas CASE (garis penuh ujung ke ujung + mikroteks pengaman)
+    drawMicrotextLine(ctx, 96, 1144, 1546, 'SERTIFIKAT INI DILINDUNGI MIKROTEKS PENGAMAN PT CENDEKIA AKSARA EDUKASI', { size: 4.6, color: 'rgba(15,36,64,0.55)' });
     ctx.strokeStyle = '#0f2440';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -2577,9 +3215,7 @@ export function drawFormalCertificate(canvas, cfg = {}, assets = {}) {
    ============================================================ */
 export function drawNonformalCertificate(canvas, cfg = {}, assets = {}) {
     if (!canvas) return;
-    canvas.width = 1600;
-    canvas.height = 1131;
-    const ctx = canvas.getContext('2d');
+    const ctx = setupScaledCanvas(canvas, 1600, 1131, cfg.renderScale);
     const p = cfg.palette || PUBLISHING_PALETTES[0];
     const isBuku = cfg.certCategory === 'buku';
 
@@ -2614,111 +3250,61 @@ export function drawNonformalCertificate(canvas, cfg = {}, assets = {}) {
     ctx.fill();
     ctx.restore();
 
-    // Bingkai ganda ornamen emas/aksen + braket sudut filigree
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(740, 0); ctx.lineTo(420, 1131); ctx.lineTo(0, 1131); ctx.closePath();
+    ctx.clip();
+    drawKawungPattern(ctx, 0, 0, 760, 1131, 72, { fill: colorWithAlpha(p.ribbonBg, 0.09), seed: colorWithAlpha(p.bg, 0.45) });
+    ctx.restore();
+    [[1600, 0, [[1600, 0], [1260, 0], [1600, 310]]], [1600, 1131, [[1600, 1131], [1160, 1131], [1600, 820]]]].forEach(([rx, ry, tri]) => {
+        ctx.save();
+        ctx.beginPath(); ctx.moveTo(tri[0][0], tri[0][1]); ctx.lineTo(tri[1][0], tri[1][1]); ctx.lineTo(tri[2][0], tri[2][1]); ctx.closePath();
+        ctx.clip();
+        drawGuillocheRosette(ctx, rx, ry, { radius: 330, innerRadius: 110, petals: 22, strands: 6, layers: 3, color: colorWithAlpha(p.ink || '#0f172a', 0.13), lineWidth: 0.7 });
+        ctx.restore();
+    });
+    drawSecurityWaveField(ctx, 0, 0, 1600, 1131, { gap: 16, amp: 5, color1: colorWithAlpha(p.ink || '#0f172a', 0.035), color2: 'rgba(197,157,47,0.05)' });
+
+    // Bingkai ganda ornamen emas/aksen + tali guilloché + sudut ukiran batik
     ctx.save();
     ctx.strokeStyle = '#c59d2f';
-    ctx.lineWidth = 3.5;
-    ctx.strokeRect(28, 28, 1544, 1075);
-    ctx.strokeStyle = p.ribbonBg;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 2;
-    ctx.strokeRect(42, 42, 1516, 1047);
-    ctx.globalAlpha = 1;
-
-    // Ornamen braket siku & berlian 4 sudut
-    const drawCornerFiligree = (x, y, sx, sy) => {
-        ctx.save();
-        ctx.translate(x, y);
-        ctx.scale(sx, sy);
-        ctx.strokeStyle = '#c59d2f';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(0, 68);
-        ctx.lineTo(0, 0);
-        ctx.lineTo(68, 0);
-        ctx.stroke();
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(10, 46);
-        ctx.lineTo(10, 10);
-        ctx.lineTo(46, 10);
-        ctx.stroke();
-        ctx.fillStyle = '#c59d2f';
-        ctx.beginPath();
-        ctx.moveTo(18, 18);
-        ctx.lineTo(25, 11);
-        ctx.lineTo(32, 18);
-        ctx.lineTo(25, 25);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-    };
-    drawCornerFiligree(54, 54, 1, 1);
-    drawCornerFiligree(1546, 54, -1, 1);
-    drawCornerFiligree(54, 1077, 1, -1);
-    drawCornerFiligree(1546, 1077, -1, -1);
+    ctx.lineWidth = 2.6;
+    ctx.strokeRect(24, 24, 1552, 1083);
+    ctx.lineWidth = 1;
+    ctx.strokeRect(30, 30, 1540, 1071);
+    ctx.strokeRect(50, 50, 1500, 1031);
+    ctx.strokeStyle = colorWithAlpha(p.ribbonBg, 0.6);
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(56, 56, 1488, 1019);
     ctx.restore();
+    const nfRope = { amp: 5, wavelength: 20, strands: 2, colors: ['rgba(197,157,47,0.95)', colorWithAlpha(p.ribbonBg, 0.7)], lineWidth: 0.9 };
+    drawGuillocheBand(ctx, 54, 40, 1546, 40, nfRope);
+    drawGuillocheBand(ctx, 54, 1091, 1546, 1091, nfRope);
+    drawGuillocheBand(ctx, 40, 54, 40, 1077, nfRope);
+    drawGuillocheBand(ctx, 1560, 54, 1560, 1077, nfRope);
+    [[40, 40], [1560, 40], [40, 1091], [1560, 1091]].forEach(([x, y]) => {
+        ctx.save();
+        ctx.fillStyle = p.ribbonBg;
+        ctx.fillRect(x - 12, y - 12, 24, 24);
+        ctx.strokeStyle = '#c59d2f';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(x - 12, y - 12, 24, 24);
+        ctx.restore();
+        drawKawungMotif(ctx, x, y, 9, { fill: '#e8cb78', seed: p.ribbonBg, dot: '#e8cb78' });
+    });
+    drawCornerFlourish(ctx, 62, 62, 1, 1, 86);
+    drawCornerFlourish(ctx, 1538, 62, -1, 1, 86);
+    drawCornerFlourish(ctx, 62, 1069, 1, -1, 86);
+    drawCornerFlourish(ctx, 1538, 1069, -1, -1, 86);
 
     // Segel Emas Legalisir Medali (kanan atas)
-    ctx.save();
-    ctx.translate(1456, 148);
-    // Pita kembar di bawah medali
-    ctx.fillStyle = '#9e7c20';
-    ctx.beginPath();
-    ctx.moveTo(-28, 36);
-    ctx.lineTo(-42, 106);
-    ctx.lineTo(-22, 92);
-    ctx.lineTo(-6, 106);
-    ctx.lineTo(-4, 36);
-    ctx.closePath();
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(4, 36);
-    ctx.lineTo(6, 106);
-    ctx.lineTo(22, 92);
-    ctx.lineTo(42, 106);
-    ctx.lineTo(28, 36);
-    ctx.closePath();
-    ctx.fill();
-    // Pinggiran bergerigi (scalloped gold foil)
-    const spikes = 22;
-    ctx.beginPath();
-    for (let i = 0; i < spikes * 2; i++) {
-        const rad = i % 2 === 0 ? 58 : 50;
-        const ang = (i * Math.PI) / spikes;
-        const px = Math.cos(ang) * rad;
-        const py = Math.sin(ang) * rad;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    const foil = ctx.createLinearGradient(-56, -56, 56, 56);
-    foil.addColorStop(0, '#f3da7b');
-    foil.addColorStop(0.5, '#c8a02e');
-    foil.addColorStop(1, '#9c781a');
-    ctx.fillStyle = foil;
-    ctx.fill();
-    ctx.strokeStyle = '#7d5f12';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    // Lingkaran dalam segel
-    ctx.fillStyle = '#0f2440';
-    ctx.beginPath();
-    ctx.arc(0, 0, 41, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#f3da7b';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-    ctx.fillStyle = '#f3da7b';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '800 9.5px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('TERLEGALISIR', 0, -10);
-    ctx.font = '900 13px "Cinzel", Georgia, serif';
-    ctx.fillText('CASE', 0, 5);
-    ctx.font = '700 8.5px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('RESMI • CA', 0, 20);
-    ctx.restore();
+    drawGoldFoilSeal(ctx, 1410, 182, 60, {
+        logoImg: null,
+        topText: 'TERLEGALISIR',
+        bottomText: 'PENERBIT CENDEKIA AKSARA',
+        centerLines: ['CASE', 'RESMI'],
+        ribbonColor: p.ribbonBg
+    });
 
     // Kolom kiri: Mockup Cover Buku + QR kecil
     const cx = 118, cy = 170, cw = 365, ch = 540;
@@ -2735,6 +3321,15 @@ export function drawNonformalCertificate(canvas, cfg = {}, assets = {}) {
     } else {
         drawBookPlaceholder(ctx, cx, cy, cw, ch, cfg.judul || 'Judul Buku', cfg.penulis || '');
     }
+    ctx.restore();
+
+    ctx.save();
+    ctx.strokeStyle = '#c59d2f';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(cx - 9, cy - 9, cw + 18, ch + 18);
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(cx - 14, cy - 14, cw + 28, ch + 28);
+    [[cx - 14, cy - 14], [cx + cw + 14, cy - 14], [cx - 14, cy + ch + 14], [cx + cw + 14, cy + ch + 14]].forEach(([x, y]) => fillDiamond(ctx, x, y, 5, '#c59d2f'));
     ctx.restore();
 
     // Pill jenis buku di bawah cover
@@ -2769,27 +3364,10 @@ export function drawNonformalCertificate(canvas, cfg = {}, assets = {}) {
     // Kolom kanan: Tipografi Sertifikat Estetik
     const rightCenterX = 1045;
 
-    // Roset radial halus di belakang logo atas
-    ctx.save();
-    ctx.translate(rightCenterX, 132);
-    ctx.strokeStyle = '#c59d2f';
-    ctx.globalAlpha = 0.25;
-    ctx.lineWidth = 1.6;
-    for (let r = 52; r <= 72; r += 10) {
-        ctx.beginPath();
-        ctx.arc(0, 0, r, 0, Math.PI * 2);
-        ctx.stroke();
-    }
-    for (let a = 0; a < 12; a++) {
-        ctx.save();
-        ctx.rotate((a * Math.PI) / 6);
-        ctx.beginPath();
-        ctx.moveTo(0, -48);
-        ctx.lineTo(0, -82);
-        ctx.stroke();
-        ctx.restore();
-    }
-    ctx.restore();
+    // Roset guilloché + daun salam di belakang logo atas
+    drawGuillocheRosette(ctx, rightCenterX, 132, { radius: 72, innerRadius: 48, petals: 24, strands: 6, layers: 1, color: 'rgba(197,157,47,0.6)', lineWidth: 0.6 });
+    drawLaurelArc(ctx, rightCenterX, 132, 62, 125, 215, { color: '#c59d2f', leafLen: 11, leafW: 4.2, count: 8, stemWidth: 1.1 });
+    drawLaurelArc(ctx, rightCenterX, 132, 62, 55, -35, { color: '#c59d2f', leafLen: 11, leafW: 4.2, count: 8, stemWidth: 1.1 });
 
     // Header Logo + Badge
     ctx.save();
@@ -2811,14 +3389,13 @@ export function drawNonformalCertificate(canvas, cfg = {}, assets = {}) {
     ctx.textAlign = 'center';
     ctx.fillStyle = p.ribbonBg;
     ctx.font = '800 18px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(`APRESIASI KARYA • ${DEFAULT_PUBLISHER_BRAND.toUpperCase()}`, rightCenterX, 206);
+    ctx.fillText(`APRESIASI KARYA • ${DEFAULT_PUBLISHER_BRAND.toUpperCase()}`, rightCenterX, 216);
 
     ctx.fillStyle = p.ink;
     ctx.font = '900 66px "Playfair Display", Georgia, serif';
     ctx.fillText(isBuku ? 'Sertifikat Buku' : 'Sertifikat Penulis', rightCenterX, 290);
 
-    ctx.fillStyle = p.ribbonBg;
-    ctx.fillRect(rightCenterX - 110, 318, 220, 4);
+    drawOrnateDivider(ctx, rightCenterX, 322, 200, { color: p.ribbonBg, accent: '#c59d2f' });
 
     ctx.fillStyle = p.muted;
     ctx.font = '500 24px "Lora", Georgia, serif';
@@ -2836,15 +3413,8 @@ export function drawNonformalCertificate(canvas, cfg = {}, assets = {}) {
     ctx.fillStyle = p.ink;
     ctx.fillText(primaryDisplay, rightCenterX, 476);
 
-    // Garis bawah nama
-    ctx.strokeStyle = p.ribbonBg;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(rightCenterX - 310, 502);
-    ctx.lineTo(rightCenterX + 310, 502);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    // Garis bawah nama (ornate divider)
+    drawOrnateDivider(ctx, rightCenterX, 506, 320, { color: colorWithAlpha(p.ribbonBg, 0.75), accent: p.ribbonBg });
 
     // Deskripsi apresiasi
     const appreciation = cfg.appreciationText || (
@@ -2872,26 +3442,14 @@ export function drawNonformalCertificate(canvas, cfg = {}, assets = {}) {
     ctx.font = '600 17px "Plus Jakarta Sans", sans-serif';
     ctx.fillText(`${cfg.tempatTerbit || 'Temanggung'}, ${formatIndoDate(cfg.tanggalSertifikat)}`, rightCenterX, sy);
 
-    ctx.save();
-    ctx.translate(rightCenterX - 108, sy + 64);
-    ctx.rotate(-12 * Math.PI / 180);
-    ctx.strokeStyle = 'rgba(0, 51, 102, 0.24)';
-    ctx.lineWidth = 2.6;
-    ctx.beginPath();
-    ctx.arc(0, 0, 50, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, 41, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(0, 51, 102, 0.28)';
-    ctx.font = '800 8.5px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('CENDEKIA AKSARA', 0, -9);
-    ctx.font = '700 10.5px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('TERVERIFIKASI', 0, 6);
-    ctx.font = '600 7.5px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('CASE • REDAKSI', 0, 20);
-    ctx.restore();
+    drawInkStamp(ctx, rightCenterX - 108, sy + 64, 52, {
+        color: 'rgba(22,58,120,0.42)',
+        topText: 'PT CENDEKIA AKSARA EDUKASI',
+        bottomText: 'CASE • REDAKSI',
+        centerTop: 'TERVERIFIKASI',
+        centerMain: 'CA',
+        centerBottom: 'PENERBIT RESMI'
+    });
 
     if (assets.signatureImg) {
         ctx.drawImage(assets.signatureImg, rightCenterX - 110, sy + 18, 220, 86);
