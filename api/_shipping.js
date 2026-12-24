@@ -14,6 +14,226 @@ export const ORIGIN_CONFIG = {
 const WILAYAH_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const wilayahCache = new Map();
 
+const KOMERCE_BASE_URL = 'https://rajaongkir.komerce.id/api/v1';
+const KOMERCE_DEST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const KOMERCE_RATE_TTL_MS = 6 * 60 * 60 * 1000;
+const komerceDestCache = new Map();
+const komerceRateCache = new Map();
+
+function getRajaOngkirApiKey() {
+    return String(
+        process.env.RAJAONGKIR_API_KEY ||
+        process.env.KOMERCE_API_KEY ||
+        process.env.KOMERCE_RAJAONGKIR_API_KEY ||
+        ''
+    ).trim();
+}
+
+function cleanRegionToken(raw = '') {
+    return String(raw || '')
+        .toLowerCase()
+        .replace(/\b(provinsi|kota\s+administrasi|kabupaten|kab\.?|kota|kecamatan|kec\.?)\b/g, ' ')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+async function fetchKomerceJson(url, options = {}, timeoutMs = 7000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, { ...options, signal: ctrl.signal });
+        const text = await res.text();
+        let json = null;
+        try { json = JSON.parse(text); } catch (_) {}
+        if (!res.ok) {
+            const msg = json?.meta?.message || json?.message || text.slice(0, 120) || `HTTP ${res.status}`;
+            throw new Error(`Komerce ${res.status}: ${msg}`);
+        }
+        if (json?.meta?.status === 'error' || (Number(json?.meta?.code) >= 400)) {
+            throw new Error(`Komerce ${json.meta.code}: ${json.meta.message || 'API error'}`);
+        }
+        return json;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function scoreKomerceDestination(item, { cleanDist, cleanCity, cleanProv, cleanZip }) {
+    const iDist = cleanRegionToken(item?.district_name || '');
+    const iCity = cleanRegionToken(item?.city_name || '');
+    const iProv = cleanRegionToken(item?.province_name || '');
+    const iLabel = cleanRegionToken(item?.label || '');
+    const iZip = String(item?.zip_code || '').trim();
+    let score = 0;
+    if (cleanZip && iZip === cleanZip) score += 6;
+    if (cleanDist) {
+        if (iDist === cleanDist) score += 5;
+        else if (iDist.includes(cleanDist) || cleanDist.includes(iDist) || iLabel.includes(cleanDist)) score += 3;
+    }
+    if (cleanCity) {
+        if (iCity === cleanCity) score += 4;
+        else if (iCity.includes(cleanCity) || cleanCity.includes(iCity) || iLabel.includes(cleanCity)) score += 2;
+    }
+    if (cleanProv && (iProv === cleanProv || iProv.includes(cleanProv))) score += 2;
+    return score;
+}
+
+async function resolveKomerceDestinationId(apiKey, { districtName = '', regencyName = '', provinceName = '', postalCode = '' } = {}) {
+    const cleanDist = cleanRegionToken(districtName);
+    const cleanCity = cleanRegionToken(regencyName);
+    const cleanProv = cleanRegionToken(provinceName);
+    const cleanZip = String(postalCode || '').replace(/[^0-9]/g, '').slice(0, 5);
+
+    const cacheKey = `${cleanDist}|${cleanCity}|${cleanProv}|${cleanZip}`;
+    const cached = komerceDestCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+    }
+
+    const queries = [];
+    if (cleanZip.length === 5) queries.push(cleanZip);
+    if (cleanDist && cleanCity) queries.push(`${cleanDist} ${cleanCity}`);
+    else if (cleanDist) queries.push(cleanDist);
+    if (cleanCity) queries.push(cleanCity);
+
+    const uniqQueries = Array.from(new Set(queries.filter(Boolean)));
+    if (!uniqQueries.length) {
+        throw new Error('Nama kota/kecamatan tujuan kosong.');
+    }
+
+    let lastErr = null;
+    for (const q of uniqQueries) {
+        try {
+            const url = `${KOMERCE_BASE_URL}/destination/domestic-destination?search=${encodeURIComponent(q)}&limit=15&offset=0`;
+            const json = await fetchKomerceJson(url, {
+                method: 'GET',
+                headers: { key: apiKey, Accept: 'application/json' }
+            }, 6500);
+            const list = Array.isArray(json?.data) ? json.data : [];
+            if (!list.length) continue;
+
+            let best = list[0];
+            let bestScore = scoreKomerceDestination(best, { cleanDist, cleanCity, cleanProv, cleanZip });
+            for (let i = 1; i < list.length; i++) {
+                const sc = scoreKomerceDestination(list[i], { cleanDist, cleanCity, cleanProv, cleanZip });
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    best = list[i];
+                }
+            }
+            if (best && best.id && (bestScore > 0 || uniqQueries.length === 1 || q === cleanCity)) {
+                const value = {
+                    id: String(best.id),
+                    label: String(best.label || '').trim(),
+                    zipCode: String(best.zip_code || '').trim()
+                };
+                komerceDestCache.set(cacheKey, { value, expiresAt: Date.now() + KOMERCE_DEST_TTL_MS });
+                return value;
+            }
+        } catch (err) {
+            lastErr = err;
+        }
+    }
+
+    throw lastErr || new Error(`Tujuan tidak ditemukan di RajaOngkir (${cleanDist || cleanCity}).`);
+}
+
+async function resolveKomerceOriginId(apiKey) {
+    return await resolveKomerceDestinationId(apiKey, {
+        districtName: ORIGIN_CONFIG.districtName,
+        regencyName: ORIGIN_CONFIG.regencyName,
+        provinceName: ORIGIN_CONFIG.provinceName,
+        postalCode: ORIGIN_CONFIG.postalCode
+    });
+}
+
+function normalizeEtd(rawEtd = '', fallbackEtd = '2–4 hari') {
+    const s = String(rawEtd || '').trim();
+    if (!s) return fallbackEtd;
+    const nums = s.match(/\d+/g);
+    if (!nums || !nums.length) return fallbackEtd;
+    const d1 = parseInt(nums[0], 10);
+    const d2 = nums[1] ? parseInt(nums[1], 10) : d1;
+    if (!Number.isFinite(d1) || d1 <= 0) return fallbackEtd;
+    if (d2 > d1) return `${d1}–${d2} hari`;
+    return `${d1} hari`;
+}
+
+function pickBestServiceForCourier(rows = [], courierCode = 'jnt') {
+    const valid = rows
+        .filter(r => String(r?.code || '').toLowerCase() === courierCode && Number(r?.cost) > 0)
+        .map(r => ({
+            service: String(r.service || '').trim().toUpperCase(),
+            cost: Math.round(Number(r.cost) || 0),
+            etd: String(r.etd || '').trim(),
+            description: String(r.description || '').trim()
+        }));
+    if (!valid.length) return null;
+
+    if (courierCode === 'jnt') {
+        return valid.find(r => /^(EZ|REG)$/i.test(r.service))
+            || valid.find(r => !/CARGO|JTR|TRUCK/i.test(r.service))
+            || [...valid].sort((a, b) => a.cost - b.cost)[0];
+    }
+    if (courierCode === 'jne') {
+        return valid.find(r => /^(REG|REG\d*|CTC|CTC\d*)$/i.test(r.service))
+            || valid.find(r => /^OKE/i.test(r.service))
+            || valid.find(r => !/JTR|SPS|YES|TRUCK/i.test(r.service))
+            || [...valid].sort((a, b) => a.cost - b.cost)[0];
+    }
+    return [...valid].sort((a, b) => a.cost - b.cost)[0];
+}
+
+async function fetchKomerceDomesticRates(apiKey, { originId, destinationId, weightGram, couriers = ['jnt', 'jne'] }) {
+    const cacheKey = `${originId}|${destinationId}|${weightGram}|${couriers.join(':')}`;
+    const cached = komerceRateCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+        return cached.value;
+    }
+
+    const body = new URLSearchParams({
+        origin: String(originId),
+        destination: String(destinationId),
+        weight: String(Math.max(100, Math.round(Number(weightGram) || 300))),
+        courier: couriers.join(':'),
+        price: 'lowest'
+    }).toString();
+
+    const json = await fetchKomerceJson(`${KOMERCE_BASE_URL}/calculate/domestic-cost`, {
+        method: 'POST',
+        headers: {
+            key: apiKey,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json'
+        },
+        body
+    }, 7000);
+
+    const rows = Array.isArray(json?.data) ? json.data : [];
+    const weightKg = Math.max(1, Math.ceil(Math.max(100, Number(weightGram) || 300) / 1000));
+    const resultMap = {};
+
+    for (const code of couriers) {
+        const picked = pickBestServiceForCourier(rows, code);
+        if (!picked) continue;
+        const meta = COURIER_META[code];
+        resultMap[code] = {
+            courier: meta.courier,
+            name: meta.name,
+            service: picked.service || meta.service,
+            ratePerKg: Math.round(picked.cost / weightKg),
+            weightKg,
+            cost: picked.cost,
+            etd: normalizeEtd(picked.etd, code === 'jnt' ? '2–4 hari' : '2–5 hari'),
+            live: true
+        };
+    }
+
+    komerceRateCache.set(cacheKey, { value: resultMap, expiresAt: Date.now() + KOMERCE_RATE_TTL_MS });
+    return resultMap;
+}
+
 const UPPERCASE_ABBR = new Set(['DKI', 'DI', 'DIY', 'NTB', 'NTT', 'NAD']);
 
 const PROVINCE_NAME_TO_CODE = {
@@ -347,7 +567,7 @@ function resolveZoneTariff(provCode = '', regCode = '', regNameLower = '') {
     return { zone: 'default_id', jnt: { ratePerKg: 25000, etd: '3–5 hari' }, jne: { ratePerKg: 28000, etd: '3–5 hari' } };
 }
 
-export function calculateShippingRates({
+function calculateZoneFallbackRates({
     provinceCode = '',
     provinceName = '',
     regencyCode = '',
@@ -378,7 +598,8 @@ export function calculateShippingRates({
             ratePerKg: info.ratePerKg,
             weightKg,
             cost: info.ratePerKg * weightKg,
-            etd: info.etd
+            etd: info.etd,
+            live: false
         };
     });
 
@@ -389,8 +610,86 @@ export function calculateShippingRates({
         zone: tariff.zone,
         weightGram: safeWeightGram,
         weightKg,
-        rates
+        rates,
+        uniqCouriers
     };
+}
+
+export async function calculateShippingRates({
+    provinceCode = '',
+    provinceName = '',
+    regencyCode = '',
+    regencyName = '',
+    districtName = '',
+    postalCode = '',
+    weightGram = 300,
+    couriers = ['jnt', 'jne']
+} = {}) {
+    const fallback = calculateZoneFallbackRates({
+        provinceCode,
+        provinceName,
+        regencyCode,
+        regencyName,
+        districtName,
+        weightGram,
+        couriers
+    });
+    const { uniqCouriers, ...basePayload } = fallback;
+
+    const apiKey = getRajaOngkirApiKey();
+    if (!apiKey || (!regencyName && !districtName && !postalCode)) {
+        return {
+            ...basePayload,
+            source: 'zone_fallback',
+            fallbackReason: !apiKey ? 'RAJAONGKIR_API_KEY belum tersedia' : 'Wilayah tujuan belum lengkap'
+        };
+    }
+
+    try {
+        const [origin, dest] = await Promise.all([
+            resolveKomerceOriginId(apiKey),
+            resolveKomerceDestinationId(apiKey, {
+                districtName,
+                regencyName,
+                provinceName,
+                postalCode
+            })
+        ]);
+        const liveMap = await fetchKomerceDomesticRates(apiKey, {
+            originId: origin.id,
+            destinationId: dest.id,
+            weightGram: basePayload.weightGram,
+            couriers: uniqCouriers
+        });
+
+        const mergedRates = uniqCouriers.map(code => {
+            if (liveMap[code]) return liveMap[code];
+            return basePayload.rates.find(r => r.courier === code);
+        }).filter(Boolean);
+
+        const hasLive = mergedRates.some(r => r.live);
+        if (hasLive) {
+            return {
+                ...basePayload,
+                rates: mergedRates,
+                source: 'rajaongkir_komerce',
+                komerceOriginId: origin.id,
+                komerceDestinationId: dest.id
+            };
+        }
+        return {
+            ...basePayload,
+            source: 'zone_fallback',
+            fallbackReason: 'Komerce tidak mengembalikan tarif untuk kurir yang diminta'
+        };
+    } catch (err) {
+        console.warn('Komerce RajaOngkir fallback:', err.message);
+        return {
+            ...basePayload,
+            source: 'zone_fallback',
+            fallbackReason: err.message
+        };
+    }
 }
 
 export function formatShippingAddressText(ans = {}, rate = null) {
@@ -422,7 +721,7 @@ export function formatShippingAddressText(ans = {}, rate = null) {
     return addrStr;
 }
 
-export function computeFormShippingServer(formSchema, answers = {}, quantities = {}) {
+export async function computeFormShippingServer(formSchema, answers = {}, quantities = {}) {
     const sections = Array.isArray(formSchema?.sections) ? formSchema.sections : [];
     let shipItem = null;
     let totalItemQty = 0;
@@ -490,12 +789,13 @@ export function computeFormShippingServer(formSchema, answers = {}, quantities =
     const hasDetail = Boolean(String(rawAns.detailAddress || '').trim());
 
     const calc = hasProv
-        ? calculateShippingRates({
+        ? await calculateShippingRates({
             provinceCode: rawAns.provinceCode || '',
             provinceName: rawAns.provinceName || '',
             regencyCode: rawAns.regencyCode || '',
             regencyName: rawAns.regencyName || '',
             districtName: rawAns.districtName || '',
+            postalCode: rawAns.postalCode || '',
             weightGram,
             couriers: allowedCouriers
         })
@@ -504,7 +804,8 @@ export function computeFormShippingServer(formSchema, answers = {}, quantities =
             destination: '',
             weightGram,
             weightKg: Math.max(1, Math.ceil(weightGram / 1000)),
-            rates: []
+            rates: [],
+            source: 'zone_fallback'
         };
 
     const reqCourier = String(rawAns.courier || '').toLowerCase().trim();
@@ -535,6 +836,7 @@ export function computeFormShippingServer(formSchema, answers = {}, quantities =
         originLabel: shipItem.originLabel || ORIGIN_CONFIG.label,
         destinationLabel: [rawAns.districtName ? `Kec. ${rawAns.districtName}` : '', rawAns.regencyName, rawAns.provinceName].filter(Boolean).join(', '),
         fullAddress,
+        source: calc.source || 'zone_fallback',
         rates: calc.rates,
         raw: rawAns
     };

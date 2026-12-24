@@ -1557,7 +1557,7 @@ async function handleCreateFormPayment(req, res, raw, isOpenAmount = false) {
       lineItems = computed.lineItems;
       itemsTotal = computed.itemsTotal;
 
-      const shipCalc = computeFormShippingServer(fData, body.answers, body.quantities);
+      const shipCalc = await computeFormShippingServer(fData, body.answers, body.quantities);
       if (shipCalc.hasShippingQuestion) {
         if (shipCalc.required && !shipCalc.isComplete) {
           return res.status(400).json({ error: 'Lengkapi Provinsi, Kabupaten/Kota, Kecamatan, Detail Alamat, dan pilih kurir pengiriman (J&T / JNE) terlebih dahulu.' });

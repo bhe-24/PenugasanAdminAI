@@ -3855,12 +3855,13 @@ ATURAN KETAT:
                 const weightGram = payload.weightGram
                     ? Math.max(100, Math.round(Number(payload.weightGram) || 300))
                     : totalQty * weightPerItemGram;
-                const result = calculateShippingRates({
+                const result = await calculateShippingRates({
                     provinceCode: payload.provinceCode || '',
                     provinceName: payload.provinceName || '',
                     regencyCode: payload.regencyCode || '',
                     regencyName: payload.regencyName || '',
                     districtName: payload.districtName || '',
+                    postalCode: payload.postalCode || '',
                     weightGram,
                     couriers: Array.isArray(payload.couriers) ? payload.couriers : ['jnt', 'jne']
                 });
@@ -3913,7 +3914,7 @@ ATURAN KETAT:
                 }
 
                 // Cek alamat pengiriman & ongkir otomatis (J&T Express / JNE)
-                const serverShipping = computeFormShippingServer(formObj, answers, quantities);
+                const serverShipping = await computeFormShippingServer(formObj, answers, quantities);
                 if (serverShipping.hasShippingQuestion && serverShipping.required && !serverShipping.isComplete) {
                     return res.status(400).json({ error: 'Alamat pengiriman (Provinsi, Kabupaten/Kota, Kecamatan, Detail Alamat) & pilihan kurir (J&T / JNE) wajib dilengkapi.' });
                 }

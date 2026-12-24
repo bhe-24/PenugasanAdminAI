@@ -221,7 +221,11 @@ function renderShippingCourierCards(item) {
                 </div>
             </label>
         `;
-    }).join('');
+    }).join('') + (st.source === 'rajaongkir_komerce' ? `
+        <div style="grid-column:1/-1; font-size:0.7rem; color:#059669; font-weight:600; display:flex; align-items:center; gap:5px;">
+            <i class="fa-solid fa-circle-check"></i> Tarif resmi live dari RajaOngkir (Komerce)
+        </div>
+    ` : '');
 }
 
 function applyCourierSelectionToAnswer(item, rate) {
@@ -254,12 +258,13 @@ async function fetchShippingRatesClient(item, notifyUiChange = null) {
     }
 
     const wInfo = getItemWeightInfo(item);
-    const cacheKey = `${ans.provinceCode}|${ans.regencyCode}|${wInfo.weightGram}`;
+    const cacheKey = `${ans.provinceCode}|${ans.regencyCode}|${ans.districtCode || ''}|${ans.postalCode || ''}|${wInfo.weightGram}`;
     const applyRatesPayload = (data) => {
         shippingRatesState[item.id] = {
             loading: false,
             error: '',
             origin: data.origin,
+            source: data.source || '',
             weightKg: data.weightKg,
             weightGram: data.weightGram,
             rates: data.rates || []
@@ -299,6 +304,7 @@ async function fetchShippingRatesClient(item, notifyUiChange = null) {
                 regencyCode: ans.regencyCode,
                 regencyName: ans.regencyName || '',
                 districtName: ans.districtName || '',
+                postalCode: ans.postalCode || '',
                 weightGram: wInfo.weightGram,
                 couriers: Array.isArray(item.couriers) && item.couriers.length ? item.couriers : ['jnt', 'jne']
             })
@@ -1413,12 +1419,12 @@ function bindViewerSectionEvents(sec, items) {
             await fetchShippingRatesClient(sItem, invalidateUnpaidOrder);
         });
 
-        distSel?.addEventListener('change', () => {
+        distSel?.addEventListener('change', async () => {
             const dCode = distSel.value;
             const dName = distSel.options[distSel.selectedIndex]?.dataset?.name || '';
             const prev = (answersState[sItem.id] && typeof answersState[sItem.id] === 'object') ? answersState[sItem.id] : {};
             answersState[sItem.id] = { ...prev, districtCode: dCode, districtName: dName };
-            invalidateUnpaidOrder();
+            await fetchShippingRatesClient(sItem, invalidateUnpaidOrder);
         });
 
         postalInp?.addEventListener('input', () => {
